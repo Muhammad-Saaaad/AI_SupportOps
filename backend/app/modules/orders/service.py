@@ -17,6 +17,12 @@ class OrderService:
             raise HTTPException(status.HTTP_404_NOT_FOUND, "Order not found")
         return order
 
+    async def get_by_customer(self, customer_id: str, order_id: str) -> Order:
+        order = await self.repository.get_by_customer(customer_id, order_id)
+        if order is None:
+            raise HTTPException(status.HTTP_404_NOT_FOUND, "Order not found")
+        return order
+
     async def list(
         self, customer_id: str | None, offset: int, limit: int
     ) -> list[Order]:

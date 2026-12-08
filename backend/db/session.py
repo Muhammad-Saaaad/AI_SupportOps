@@ -4,11 +4,14 @@ from sqlalchemy.ext.asyncio import (
     AsyncSession
 )
 
+# from sqlalchemy.orm import sessionmaker
+
 from backend.app.core.config import Settings
 
 engine = create_async_engine(Settings.DATABASE_URL, echo=False)
 SessionLocal = async_sessionmaker(engine, expire_on_commit=False, class_=AsyncSession)
 
+# sessionLocal_sync = sessionmaker(bind=engine.sync_engine, expire_on_commit=False)
 
 async def get_db():
     async with SessionLocal() as session:
