@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
+
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -22,6 +26,24 @@ class OrderRepository:
         statement = select(Order).offset(offset).limit(limit).order_by(Order.order_id)
         if customer_id:
             statement = statement.where(Order.customer_id == customer_id)
+        result = await self.db.execute(statement)
+        return list(result.scalars().all())
+
+    async def list_by_customer_and_statuses(
+        self, customer_id: str, statuses: Sequence[str], limit: int = 10
+    ) -> list[Order]:
+        if not statuses:
+            return []
+
+        statement = (
+            select(Order)
+            .where(
+                Order.customer_id == customer_id,
+                Order.order_status.in_(statuses),
+            )
+            .order_by(Order.placed_at.desc(), Order.order_id)
+            .limit(limit)
+        )
         result = await self.db.execute(statement)
         return list(result.scalars().all())
 

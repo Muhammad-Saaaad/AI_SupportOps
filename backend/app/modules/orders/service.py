@@ -1,3 +1,7 @@
+from __future__ import annotations
+
+from collections.abc import Sequence
+
 from fastapi import HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -27,6 +31,13 @@ class OrderService:
         self, customer_id: str | None, offset: int, limit: int
     ) -> list[Order]:
         return await self.repository.list(customer_id, offset, limit)
+
+    async def list_by_customer_and_statuses(
+        self, customer_id: str, statuses: Sequence[str], limit: int = 10
+    ) -> list[Order]:
+        return await self.repository.list_by_customer_and_statuses(
+            customer_id, statuses, limit
+        )
 
     async def create(self, payload: OrderCreate) -> Order:
         order_id = await next_prefixed_id(

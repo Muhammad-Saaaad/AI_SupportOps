@@ -1,19 +1,25 @@
 import sys
-from typing import Literal, TypedDict
+from typing import Literal
 from pathlib import Path
 
 from dotenv import load_dotenv
 from pydantic import BaseModel, TypeAdapter, Field
 from langchain.messages import HumanMessage, SystemMessage
 from langchain_deepseek import ChatDeepSeek
-from langgraph.graph import END
 
+from backend.agents.rag.rag_pipeline import loaded_vector_store
 from backend.app.modules.orders.service import OrderService
 from backend.app.modules.products.service import ProductService
 from backend.app.modules.orders.schemas import OrderResponse
 from backend.app.modules.products.schemas import ProductResponse
 from backend.app.modules.orders.repository import OrderRepository
 from backend.db.session import SessionLocal
+from backend.agents.support_agent.states import (
+    InputState,
+    OrderStatusSelection,
+    RequestRoute,
+    SupportState,
+)
 
 load_dotenv()
 
@@ -57,62 +63,6 @@ if repo_root is None:
 if str(repo_root) not in sys.path:
     sys.path.insert(0, str(repo_root))
 
-# define state schmea
-class InputState(BaseModel):
-    customer_id: str 
-    subject: str | None
-    message: str
-
-class RequestRoute(BaseModel):
-    request_type: Literal[
-        "general_policy",
-        "product_question",
-        "order_issue",
-        "mixed",
-        "unclear"
-    ] = Field(description="The main type of customer request.")
-
-    needs_order_lookup: bool = Field(description="Whether verified customer order information is needed.")
-    needs_product_lookup: bool = Field(description="Whether an independent product database lookup is needed.")
-    needs_policy_search: bool = Field(description="Whether company policy information is needed from RAG.")
-    requires_classification: bool = Field(description="Whether the request should enter the ticket classification workflow.")
-    requires_clarification: bool = Field(description="Whether the customer must clarify their request before proceeding.")
-    clarification_question: str | None = Field(description="The question to ask when clarification is necessary. Otherwise null.")
-
-
-class SupportState(TypedDict):
-
-    # 1. Incoming customer information
-    customer_id: str
-    order_id: str | None
-    subject: str | None
-    message: str
-
-    # 2. Main routing decision
-    request_route: RequestRoute | None
-
-    # 3. Retrieved information
-    order_info: list[dict] | None
-    product_info: dict | None
-    policy_context: str | None
-
-    # 4. Ticket classification
-    category: str | None
-    priority: str | None
-
-    # 5. Human review
-    requires_review: bool | None
-    review_reason: str | None
-
-    # 6. Ticket information
-    ticket_id: str | None
-
-    # 7. Response generation
-    draft_response: str | None
-
-    order_id_available: bool | None
-    order_selection_question: str | None
-
 # define model
 model = ChatDeepSeek(model='deepseek-chat')
 
@@ -139,10 +89,6 @@ class TicketCategory(BaseModel):
         "product_question"
     ]
 
-class ParseOrderId(BaseModel):
-    order_id : str | None
-
-
 # Define System proppts for different nodes.
 parse_order_id_prompt = SystemMessage(
     load_prompt("order_id_extraction.md")
@@ -162,6 +108,10 @@ category_prompt = SystemMessage(
 
 clarification_prompt = SystemMessage(
     load_prompt("clarification.md")
+)
+
+order_status_selection_prompt = SystemMessage(
+    load_prompt("order_status_selection.md")
 )
 
 parse_order_id_prompt = SystemMessage(
@@ -229,15 +179,15 @@ def classify_ticket_category(subject: str, message: str | None) -> dict:
 def handle_direct_response(state: SupportState) -> SupportState:
     request_route = state["request_route"]
 
-    if request_route['requires_clarification']:
+    if request_route.requires_clarification:
         # Ask the clarification question
-        question = request_route['clarification_question']
+        question = request_route.clarification_question
         human_msg = HumanMessage(
             content=f"""
                 Here is the context for you:
                     customer_message: {state['message']}
                     subject: {state['subject']}
-                    requires_clarification: {request_route['requires_clarification']}
+                    requires_clarification: {request_route.requires_clarification}
                     Clarification question: {question}
             """
         )
@@ -253,7 +203,24 @@ def handle_direct_response(state: SupportState) -> SupportState:
         )
         response = model.invoke([clarification_prompt, human_msg])
         return {"messages": response}
-    
+
+def policy_rag(state: SupportState) -> dict:
+    query = f"""
+        Customer issue: {state['message']}
+        Subject: {state['subject']}
+    """
+    results = loaded_vector_store.similarity_search(query, k=4)
+    policy_context = ""
+
+    for result in results:
+        policy_context += "Content: " + result.page_content + "\n----------------------\n"
+    return {"policy_context": policy_context}
+
+def gather_context(dict_: dict) -> SupportState:
+    # Gather all necessary context for response generation.
+    # This is a placeholder function. Implement as needed.
+    return dict_
+
 # Define Nodes for order agent
 
 async def fetch_orders(state: SupportState) -> SupportState:
@@ -297,30 +264,95 @@ async def fetch_first_order_product(state: SupportState) -> SupportState:
     state['product_info'] = product
     return state
 
-async def order_selection_question_maker(state: SupportState) -> SupportState:
-    output_message = "You have multiple orders. Please select one of the following order IDs:\n"
-        
-    for idx, order in enumerate(state['order_info']): # multiple orders.
-        product_info = await fetch_product({"product_id": order['product_id']})
-        output_message += f"""
-            ### Order {idx + 1}
-                - order ID: {order['order_id']}
-                - product name: {product_info['name']}
-                - product price: {product_info['price_pkr']}
-                - product category: {product_info['category']}
-                - product warranty in months: {product_info['warranty_months']}
-                - quantity: {order['quantity']}
-                - order price: {order['total_pkr']}
-                - order status: {order['order_status']}
-                - payment status: {order['payment_status']}
-                - payment method: {order['payment_method']}
-                - order placed at: {order['placed_at']}
-                - order shipped at: {order['shipped_at']}
-                - order delivered at: {order['delivered_at']}
-                - order's estimated delivery date: {order['estimated_delivery_at']}
-                - tracking_number: {order['tracking_number']}
-            \n
-        """
+async def order_selection_question_maker(state: SupportState) -> dict:
+    selection = model.with_structured_output(OrderStatusSelection).invoke(
+        [
+            order_status_selection_prompt,
+            HumanMessage(
+                content=(
+                    f"Subject: {state.get('subject') or '(not provided)'}\n"
+                    f"Message: {state['message']}"
+                )
+            ),
+        ]
+    )
 
-    state['order_selection_question'] = output_message
-    return state
+    if selection.requires_clarification or not selection.statuses:
+        question = selection.clarification_question or (
+            "Could you briefly describe the issue with your order so I can narrow down which order you mean?"
+        )
+        return {
+            "order_info": [],
+            "order_selection_question": question,
+        }
+
+    statuses = list(dict.fromkeys(selection.statuses))
+    async with SessionLocal() as db:
+        matching_orders = await OrderService(db).list_by_customer_and_statuses(
+            customer_id=state["customer_id"],
+            statuses=statuses,
+            limit=10,
+        )
+
+    if not matching_orders:
+        return {
+            "order_info": [],
+            "order_selection_question": (
+                "I couldn't find any of your orders matching "
+                f"{', '.join(statuses)}. Could you share the order ID or clarify the issue?"
+            ),
+        }
+
+    validated_orders = TypeAdapter(list[OrderResponse]).validate_python(matching_orders)
+    order_info = TypeAdapter(list[OrderResponse]).dump_python(
+        validated_orders, mode="json"
+    )
+    if len(order_info) == 1:
+        product_info = await fetch_product(order_info[0]["product_id"])
+        return {
+            "order_info": order_info,
+            "product_info": product_info,
+            "order_selection_question": None,
+        }
+
+    status_text = ", ".join(sorted({order["order_status"] for order in order_info}))
+    product_cache: dict[str, dict] = {}
+    order_lines = []
+    for order in order_info:
+        product_id = order["product_id"]
+        if product_id not in product_cache:
+            product_cache[product_id] = await fetch_product(product_id)
+        product = product_cache[product_id]
+        order_lines.append(
+            "\n".join(
+                [
+                    f"- Order ID: {order['order_id']}",
+                    f"  Product: {product['name']} ({product['category']})",
+                    f"  Quantity: {order['quantity']}",
+                    f"  Status: {order['order_status']}",
+                    f"  Placed: {order['placed_at'] or 'Not available'}",
+                    f"  Estimated delivery: {order['estimated_delivery_at'] or 'Not available'}",
+                    f"  Tracking number: {order['tracking_number'] or 'Not available'}",
+                ]
+            )
+        )
+    output_message = (
+        f"I found these up to 10 most recent orders matching {status_text}. "
+        "Which one are you asking about? If yours isn't listed, please share its order ID.\n"
+        + "\n".join(order_lines)
+    )
+    return {
+        "order_info": order_info,
+        "order_selection_question": output_message,
+    }
+
+def gather_order_context(state: SupportState) -> dict:
+    order_selection_question = state.get("order_selection_question", None)
+    order_info = state.get("order_info", None)
+    product_info = state.get("product_info", None)
+
+    return {
+        "order_selection_question": order_selection_question,
+        "order_info": order_info,
+        "product_info": product_info
+    }
