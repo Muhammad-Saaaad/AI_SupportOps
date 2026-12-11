@@ -77,6 +77,6 @@ loaded_vector_store = QdrantVectorStore.from_existing_collection(
 # results = loaded_vector_store.similarity_search(query, k=3)
 
 # for result in results:
-#     print("Content:", result.page_content)
-#     print("Metadata:", result.metadata)
+#     print("Content: --> ", result.page_content)
+#     print("Metadata: --> ", result.metadata)
 #     print("----------------------")

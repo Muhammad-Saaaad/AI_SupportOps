@@ -39,6 +39,44 @@ class RequestRoute(BaseModel):
     )
 
 
+class TicketDecision(BaseModel):
+    action: Literal[
+        "create_ticket",
+        "update_ticket",
+        "no_change",
+        "respond_only",
+        "clarify",
+    ] = Field(description="The action selected for ticket management.")
+    matched_ticket_id: str | None = Field(
+        description="The existing ticket selected for an update or no-change action."
+    )
+    reason: str = Field(description="Why this ticket-management action was selected.")
+    update_summary: str | None = Field(
+        description="New information to append when updating an existing ticket."
+    )
+    clarification_question: str | None = Field(
+        description="The question to ask when more information is required."
+    )
+
+
+RecommendedAction = Literal[
+    "read_tracking_and_explain",
+    "read_tracking_and_escalate_if_needed",
+    "check_return_eligibility_and_propose_case",
+    "request_evidence_and_propose_replacement_case",
+    "check_warranty_and_propose_service_case",
+    "propose_cancellation_for_approval",
+    "check_payment_status_and_escalate",
+    "retrieve_catalog_and_policy_answer",
+]
+
+ReturnEligibility = Literal[
+    "provisionally_eligible",
+    "outside_window",
+    "unknown",
+]
+
+
 class SupportState(MessagesState):
     customer_id: str
     order_id: str | None
@@ -50,6 +88,7 @@ class SupportState(MessagesState):
     order_info: list[dict] | None
     product_info: dict | None
     policy_context: str | None
+    policy_ref: dict[str, str] | None
 
     category: str | None
     priority: str | None
@@ -57,8 +96,20 @@ class SupportState(MessagesState):
     requires_review: bool | None
     review_reason: str | None
 
+    recommended_action: RecommendedAction | None
+    action_result: str | None
+    human_action_pending: bool | None
+    approval_request_id: int | None
+    return_eligibility: ReturnEligibility | None
+
     ticket_id: str | None
     draft_response: str | None
+
+    existing_ticket_candidates: list[dict] | None
+    ticket_decision: TicketDecision | None
+    matched_ticket_id: str | None
+    ticket_update_summary: str | None
+    clarification_context: str | None
 
     order_id_available: bool | None
     order_selection_question: str | None
@@ -89,7 +140,6 @@ OrderStatus = Literal[
     "processing",
     "delivered",
 ]
-
 
 class OrderStatusSelection(BaseModel):
     statuses: list[OrderStatus] = Field(max_length=2)

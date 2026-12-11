@@ -68,7 +68,9 @@ class Ticket(Base):
     message: Mapped[str] = mapped_column(Text, nullable=False)
     category: Mapped[str | None] = mapped_column(String(100))
     priority: Mapped[str | None] = mapped_column(String(32))
-    policy_refs: Mapped[list] = mapped_column(JSON, nullable=False, default=list)
+    policy_refs: Mapped[dict[str, str] | list[str]] = mapped_column(
+        JSON, nullable=False, default=dict
+    )
     recommended_action: Mapped[str | None] = mapped_column(String(255))
     requires_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="new")

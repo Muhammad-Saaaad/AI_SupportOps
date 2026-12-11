@@ -11,7 +11,7 @@ class TicketCreate(BaseModel):
     message: str = Field(min_length=1)
     category: str | None = None
     priority: str | None = None
-    policy_refs: list[str] = Field(default_factory=list)
+    policy_refs: dict[str, str] = Field(default_factory=dict)
     recommended_action: str | None = None
     requires_review: bool = False
     status: str = "new"
@@ -22,13 +22,14 @@ class TicketUpdate(BaseModel):
     message: str | None = Field(default=None, min_length=1)
     category: str | None = None
     priority: str | None = None
-    policy_refs: list[str] | None = None
+    policy_refs: dict[str, str] | None = None
     recommended_action: str | None = None
     requires_review: bool | None = None
     status: str | None = None
 
 
 class TicketResponse(TicketCreate):
+    policy_refs: dict[str, str] | list[str] = Field(default_factory=dict)
     ticket_id: str
     created_at: datetime
     updated_at: datetime

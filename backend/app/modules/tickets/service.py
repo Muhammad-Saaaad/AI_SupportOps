@@ -1,4 +1,7 @@
+from __future__ import annotations
+
 from fastapi import HTTPException, status
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.models import Ticket
@@ -43,3 +46,42 @@ class TicketService:
     async def delete(self, ticket_id: str) -> None:
         ticket = await self.get(ticket_id)
         await self.repository.delete(ticket)
+
+    async def get_relevant_tickets(
+        self,
+        customer_id: str,
+        order_id: str | None = None,
+        limit: int = 5,
+    ) -> list[dict]:
+
+        if not order_id:
+            return []
+
+        stmt = (
+            select(Ticket)
+            .where(
+                Ticket.customer_id == customer_id,
+                Ticket.order_id == order_id
+            )
+            .order_by(Ticket.created_at.desc())
+            .limit(limit)
+        )
+
+        result = await self.repository.db.execute(stmt)
+        tickets = result.scalars().all()
+
+        return [
+            {
+                "ticket_id": ticket.ticket_id,
+                "order_id": ticket.order_id,
+                "subject": ticket.subject,
+                "message": ticket.message,
+                "category": ticket.category,
+                "status": ticket.status,
+                "created_at": (
+                    ticket.created_at.isoformat()
+                    if ticket.created_at else None
+                )
+            }
+            for ticket in tickets
+        ]
