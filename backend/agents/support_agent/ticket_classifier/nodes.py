@@ -236,7 +236,60 @@ def route_ticket_decision(state: SupportState) -> str:
     decision = state.get("ticket_decision")
     if decision is None:
         raise ValueError("ticket_decision is missing during graph routing")
+    request_route = state.get("request_route")
+    if (
+        request_route is not None
+        and not request_route.requires_clarification
+        and (
+            state.get("evaluation_mode") is True
+            or (
+                decision.action == "respond_only"
+                and request_route.request_type == "product_question"
+            )
+        )
+    ):
+        return "classify_without_ticket"
+    if (
+        state.get("evaluation_mode") is True
+        and decision.action == "update_ticket"
+    ):
+        return "draft_response"
+    if (
+        decision.action == "respond_only"
+        and request_route is not None
+        and request_route.request_type == "product_question"
+    ):
+        return "classify_product_response"
     return decision.action
+
+
+def route_after_action(state: SupportState) -> str:
+    if state.get("evaluation_mode") is True:
+        return "draft_response"
+    return "create_ticket"
+
+
+def classify_without_ticket_node(state: SupportState) -> dict:
+    classification = classify_ticket_category(
+        state.get("subject") or "", state["message"]
+    )
+    priority = assign_priority(state.get("subject") or "", state["message"])
+    approval = human_approval(state.get("subject") or "", state["message"])
+    classification_state = {
+        **state,
+        **classification,
+        "priority": priority,
+        "requires_review": approval["requires_review"],
+        "review_reason": approval["reason"],
+    }
+    recommendation = recommend_next_action_node(classification_state)
+    return {
+        **classification,
+        "priority": priority,
+        "requires_review": approval["requires_review"],
+        "review_reason": approval["reason"],
+        **recommendation,
+    }
 
 
 def classify_ticket_node(state: SupportState) -> dict:
@@ -664,6 +717,9 @@ workflow = StateGraph(SupportState, name="ticket_management_graph")
 workflow.add_node("find_related_tickets", find_related_tickets)
 workflow.add_node("ticket_manager", ticket_manager)
 workflow.add_node("validate_ticket_decision", validate_ticket_decision)
+workflow.add_node(
+    "classify_without_ticket", classify_without_ticket_node
+)
 workflow.add_node("classify_ticket", classify_ticket_node)
 workflow.add_node("assign_priority", assign_priority_node)
 workflow.add_node("check_human_approval", check_human_approval_node)
@@ -686,14 +742,23 @@ workflow.add_conditional_edges(
         "update_ticket": "update_ticket",
         "no_change": "draft_response",
         "respond_only": "draft_response",
+        "classify_without_ticket": "classify_without_ticket",
         "clarify": "clarification_context",
     },
 )
+workflow.add_edge("classify_without_ticket", "draft_response")
 workflow.add_edge("classify_ticket", "assign_priority")
 workflow.add_edge("assign_priority", "check_human_approval")
 workflow.add_edge("check_human_approval", "recommend_next_action")
 workflow.add_edge("recommend_next_action", "execute_recommended_action")
-workflow.add_edge("execute_recommended_action", "create_ticket")
+workflow.add_conditional_edges(
+    "execute_recommended_action",
+    route_after_action,
+    {
+        "create_ticket": "create_ticket",
+        "draft_response": "draft_response",
+    },
+)
 workflow.add_edge("create_ticket", "queue_human_action")
 workflow.add_edge("queue_human_action", "draft_response")
 workflow.add_edge("update_ticket", "draft_response")

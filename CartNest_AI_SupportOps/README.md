@@ -28,6 +28,7 @@ print(rows[0])
 
 ## Important caveats
 - These records are generated for engineering practice, not evidence about live businesses.
+- Only historical tickets are seeded into the database; evaluation tickets remain held out.
 - Some synthetic customers have multiple orders and support tickets, intentionally.
 - Use the `expected_*` fields only for scoring, never as input to the agent.
 - Labels are simplified starter benchmarks, not expert-annotated production ground truth.

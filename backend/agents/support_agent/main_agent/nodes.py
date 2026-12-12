@@ -3,11 +3,13 @@ from pathlib import Path
 from dotenv import load_dotenv
 from langchain.messages import HumanMessage, SystemMessage
 from langchain_deepseek import ChatDeepSeek
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 from backend.agents.support_agent.order_agent.nodes import order_graph
 from backend.agents.support_agent.states import InputState, RequestRoute, SupportState
 from backend.app.modules.orders.repository import OrderRepository
+from backend.app.modules.products.repository import ProductRepository
+from backend.app.modules.products.schemas import ProductResponse
 from backend.db.session import SessionLocal
 
 load_dotenv()
@@ -33,13 +35,16 @@ clarification_prompt = SystemMessage(load_prompt("clarification.md"))
 
 
 def parse_ids(state: InputState) -> SupportState:
-    response = model.with_structured_output(ParseOrderId).invoke(
-        [parse_order_id_prompt, HumanMessage(content=state.message)]
-    )
+    order_id = state.order_id
+    if order_id is None:
+        response = model.with_structured_output(ParseOrderId).invoke(
+            [parse_order_id_prompt, HumanMessage(content=state.message)]
+        )
+        order_id = response.order_id
     return {
         "messages": [],
         "customer_id": state.customer_id,
-        "order_id": response.order_id,
+        "order_id": order_id,
         "subject": state.subject,
         "message": state.message,
         "request_route": None,
@@ -115,6 +120,24 @@ def route_after_main_agent(state: SupportState) -> list[str]:
     if not selected_nodes:
         return ["gather_context"]
     return selected_nodes
+
+
+async def product_lookup(state: SupportState) -> dict:
+    query = "\n".join(
+        part for part in (state.get("subject"), state["message"]) if part
+    )
+    async with SessionLocal() as db:
+        product = await ProductRepository(db).find_mentioned_in_text(query)
+
+    if product is None:
+        return {"product_info": None}
+
+    product_response = TypeAdapter(ProductResponse).validate_python(product)
+    return {
+        "product_info": TypeAdapter(ProductResponse).dump_python(
+            product_response, mode="json"
+        )
+    }
 
 
 def handle_direct_response(state: SupportState) -> dict:

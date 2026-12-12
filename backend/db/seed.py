@@ -101,23 +101,18 @@ async def seed_database(db: AsyncSession) -> None:
             )
     await db.commit()
 
-    ticket_files = (
-        "historical_tickets_labeled.jsonl",
-        "evaluation_tickets_inputs_only.jsonl",
-    )
-    for filename in ticket_files:
-        for row in read_jsonl(filename):
-            if await db.get(Ticket, row["ticket_id"]) is None:
-                db.add(
-                    Ticket(
-                        ticket_id=row["ticket_id"],
-                        customer_id=row["customer_id"],
-                        order_id=row.get("order_id"),
-                        channel=row["channel"],
-                        subject=row["subject"],
-                        message=row["message"],
-                        status=row.get("status", "new"),
-                        created_at=parse_datetime(row["created_at"]),
-                    )
+    for row in read_jsonl("historical_tickets_labeled.jsonl"):
+        if await db.get(Ticket, row["ticket_id"]) is None:
+            db.add(
+                Ticket(
+                    ticket_id=row["ticket_id"],
+                    customer_id=row["customer_id"],
+                    order_id=row.get("order_id"),
+                    channel=row["channel"],
+                    subject=row["subject"],
+                    message=row["message"],
+                    status=row.get("status", "new"),
+                    created_at=parse_datetime(row["created_at"]),
                 )
+            )
     await db.commit()

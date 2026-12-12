@@ -8,6 +8,7 @@ class InputState(BaseModel):
     customer_id: str
     subject: str | None
     message: str
+    order_id: str | None = None
 
 
 class RequestRoute(BaseModel):
@@ -78,6 +79,7 @@ ReturnEligibility = Literal[
 
 
 class SupportState(MessagesState):
+    evaluation_mode: bool
     customer_id: str
     order_id: str | None
     subject: str | None
