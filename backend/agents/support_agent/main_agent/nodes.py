@@ -1,11 +1,10 @@
-from pathlib import Path
-
 from dotenv import load_dotenv
-from langchain.messages import HumanMessage, SystemMessage
+from langchain.messages import HumanMessage
 from langchain_deepseek import ChatDeepSeek
 from pydantic import BaseModel, TypeAdapter
 
 from backend.agents.support_agent.order_agent.nodes import order_graph
+from backend.agents.support_agent.prompt_loader import format_prompt_messages
 from backend.agents.support_agent.states import InputState, RequestRoute, SupportState
 from backend.app.modules.orders.repository import OrderRepository
 from backend.app.modules.products.repository import ProductRepository
@@ -14,31 +13,22 @@ from backend.db.session import SessionLocal
 
 load_dotenv()
 
-PROMPT_DIR = Path(__file__).resolve().parents[2] / "prompts"
 model = ChatDeepSeek(model="deepseek-chat", temperature=0)
-
-
-def load_prompt(prompt_name: str) -> str:
-    prompt_path = PROMPT_DIR / prompt_name
-    if not prompt_path.is_file():
-        raise FileNotFoundError(f"Prompt file not found: {prompt_path}")
-    return prompt_path.read_text(encoding="utf-8")
 
 
 class ParseOrderId(BaseModel):
     order_id: str | None
 
 
-main_router_prompt = SystemMessage(content=load_prompt("main_router.md"))
-parse_order_id_prompt = SystemMessage(load_prompt("order_id_extraction.md"))
-clarification_prompt = SystemMessage(load_prompt("clarification.md"))
-
-
 def parse_ids(state: InputState) -> SupportState:
     order_id = state.order_id
     if order_id is None:
         response = model.with_structured_output(ParseOrderId).invoke(
-            [parse_order_id_prompt, HumanMessage(content=state.message)]
+            format_prompt_messages(
+                "order_id_extraction",
+                {"message": state.message},
+                fallback_human=HumanMessage(content=state.message),
+            )
         )
         order_id = response.order_id
     return {
@@ -88,17 +78,17 @@ async def order_exists(state: SupportState) -> dict:
 
 
 def RequestRouteClassification(state: SupportState) -> dict:
-    input_message = HumanMessage(
-        content=(
-            f"Here is the context:\n"
-            f"<Subject>{state.get('subject') or ''}</Subject>\n"
-            f"<Message>{state['message']}</Message>\n"
-            f"<Customer ID>{state['customer_id']}</Customer ID>\n"
-            f"<Order ID>{state.get('order_id') or ''}</Order ID>"
-        )
+    messages = format_prompt_messages(
+        "main_router",
+        {
+            "customer_id": state["customer_id"],
+            "subject": state.get("subject") or "",
+            "message": state["message"],
+            "order_id": state.get("order_id") or "",
+        },
     )
     response = model.with_structured_output(RequestRoute).invoke(
-        [main_router_prompt, input_message]
+        messages
     )
     return {"request_route": response}
 
@@ -145,15 +135,16 @@ def handle_direct_response(state: SupportState) -> dict:
     if request_route is None:
         raise ValueError("request_route is required to draft a direct response")
 
-    human_message = HumanMessage(
-        content=(
-            f"Customer message: {state['message']}\n"
-            f"Subject: {state.get('subject') or ''}\n"
-            f"Requires clarification: {request_route.requires_clarification}\n"
-            f"Clarification question: {request_route.clarification_question or ''}"
-        )
+    messages = format_prompt_messages(
+        "clarification",
+        {
+            "message": state["message"],
+            "subject": state.get("subject") or "",
+            "requires_clarification": request_route.requires_clarification,
+            "clarification_question": request_route.clarification_question or "",
+        },
     )
-    response = model.invoke([clarification_prompt, human_message])
+    response = model.invoke(messages)
     return {"messages": [response]}
 
 

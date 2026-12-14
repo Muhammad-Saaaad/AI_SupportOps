@@ -1,15 +1,15 @@
 import json
 from datetime import date, datetime, timezone
-from pathlib import Path
 from typing import Literal
 
 from dotenv import load_dotenv
-from langchain.messages import HumanMessage, SystemMessage
+from langchain.messages import HumanMessage
 from langchain_deepseek import ChatDeepSeek
 from langgraph.graph import END, START, StateGraph
 from pydantic import BaseModel
 
 from backend.agents.support_agent.main_agent.nodes import handle_direct_response
+from backend.agents.support_agent.prompt_loader import format_prompt_messages
 from backend.agents.support_agent.states import (
     RecommendedAction,
     ReturnEligibility,
@@ -24,15 +24,7 @@ from backend.db.session import SessionLocal
 
 load_dotenv()
 
-PROMPT_DIR = Path(__file__).resolve().parents[2] / "prompts"
 model = ChatDeepSeek(model="deepseek-chat")
-
-
-def load_prompt(prompt_name: str) -> str:
-    prompt_path = PROMPT_DIR / prompt_name
-    if not prompt_path.is_file():
-        raise FileNotFoundError(f"Prompt file not found: {prompt_path}")
-    return prompt_path.read_text(encoding="utf-8")
 
 
 class AssignPriority(BaseModel):
@@ -61,42 +53,24 @@ class RecommendedNextActionOutput(BaseModel):
     recommended_action: RecommendedAction
 
 
-priority_prompt = SystemMessage(content=load_prompt("priority.md"))
-approval_prompt = SystemMessage(content=load_prompt("human_approval.md"))
-category_prompt = SystemMessage(content=load_prompt("extract_category.md"))
-recommended_next_action_prompt = SystemMessage(
-    content=load_prompt("recommended_next_action.md")
-)
-ticket_manager_prompt = SystemMessage(
-    content=load_prompt("ticket_management_decision_maker.md")
-)
-ticket_response_prompt = SystemMessage(
-    content=load_prompt("ticket_customer_response.md")
-)
-
-
-def assign_priority(subject: str, message: str) -> str:
-    input_message = HumanMessage(
-        content=(
-            f"Give priority to the following issue:\n"
-            f"<Subject>{subject}</Subject>\n<Message>{message}</Message>"
-        )
+def assign_priority(category: str, subject: str, message: str) -> str:
+    messages = format_prompt_messages(
+        "priority",
+        {"category": category, "subject": subject, "message": message},
     )
     response = model.with_structured_output(AssignPriority).invoke(
-        [priority_prompt, input_message]
+        messages
     )
     return response.priority
 
 
 def human_approval(subject: str, message: str) -> dict:
-    input_message = HumanMessage(
-        content=(
-            "Is human approval required for the following request? Explain why.\n"
-            f"<Subject>{subject}</Subject>\n<Message>{message}</Message>"
-        )
+    messages = format_prompt_messages(
+        "human_approval",
+        {"subject": subject, "message": message},
     )
     response = model.with_structured_output(HumanApproval).invoke(
-        [approval_prompt, input_message]
+        messages
     )
     return {
         "requires_review": response.requires_review,
@@ -105,14 +79,12 @@ def human_approval(subject: str, message: str) -> dict:
 
 
 def classify_ticket_category(subject: str, message: str) -> dict:
-    input_message = HumanMessage(
-        content=(
-            f"Classify the following ticket:\n"
-            f"<Subject>{subject}</Subject>\n<Message>{message}</Message>"
-        )
+    messages = format_prompt_messages(
+        "extract_category",
+        {"subject": subject, "Message": message},
     )
     response = model.with_structured_output(TicketCategory).invoke(
-        [category_prompt, input_message]
+        messages
     )
     return {"category": response.category}
 
@@ -171,12 +143,13 @@ def ticket_manager(state: SupportState) -> dict:
         ),
     }
     response = model.with_structured_output(TicketDecision).invoke(
-        [
-            ticket_manager_prompt,
-            HumanMessage(
+        format_prompt_messages(
+            "ticket_management_decision_maker",
+            context,
+            fallback_human=HumanMessage(
                 content=json.dumps(context, ensure_ascii=False, default=str)
             ),
-        ]
+        )
     )
     return {
         "ticket_decision": response,
@@ -273,7 +246,11 @@ def classify_without_ticket_node(state: SupportState) -> dict:
     classification = classify_ticket_category(
         state.get("subject") or "", state["message"]
     )
-    priority = assign_priority(state.get("subject") or "", state["message"])
+    priority = assign_priority(
+        classification["category"],
+        state.get("subject") or "",
+        state["message"],
+    )
     approval = human_approval(state.get("subject") or "", state["message"])
     classification_state = {
         **state,
@@ -299,9 +276,14 @@ def classify_ticket_node(state: SupportState) -> dict:
 
 
 def assign_priority_node(state: SupportState) -> dict:
+    category = state.get("category")
+    if category is None:
+        raise ValueError("Ticket category must be set before assigning priority")
     return {
         "priority": assign_priority(
-            state.get("subject") or "", state["message"]
+            category,
+            state.get("subject") or "",
+            state["message"],
         )
     }
 
@@ -344,15 +326,14 @@ def recommend_next_action_node(state: SupportState) -> dict:
         "order_info": state.get("order_info"),
         "product_info": state.get("product_info"),
     }
-    response = model.with_structured_output(
-        RecommendedNextActionOutput
-    ).invoke(
-        [
-            recommended_next_action_prompt,
-            HumanMessage(
+    response = model.with_structured_output(RecommendedNextActionOutput).invoke(
+        format_prompt_messages(
+            "recommend_next_action",
+            context,
+            fallback_human=HumanMessage(
                 content=json.dumps(context, ensure_ascii=False, default=str)
             ),
-        ]
+        )
     )
     return {"recommended_action": response.recommended_action}
 
@@ -701,12 +682,13 @@ def draft_ticket_response(state: SupportState) -> dict:
         "product_info": state.get("product_info"),
     }
     response = model.invoke(
-        [
-            ticket_response_prompt,
-            HumanMessage(
+        format_prompt_messages(
+            "ticket_customer_response",
+            context,
+            fallback_human=HumanMessage(
                 content=json.dumps(context, ensure_ascii=False, default=str)
             ),
-        ]
+        )
     )
     if not isinstance(response.content, str):
         raise TypeError("Ticket response model returned non-text content")

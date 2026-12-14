@@ -1,12 +1,11 @@
 from typing import Literal
-from pathlib import Path
 
 from dotenv import load_dotenv
-from langchain.messages import HumanMessage, SystemMessage
 from langchain_deepseek import ChatDeepSeek
 from langgraph.graph import END, START, StateGraph
 from pydantic import TypeAdapter
 
+from backend.agents.support_agent.prompt_loader import format_prompt_messages
 from backend.agents.support_agent.states import OrderState, OrderStatusSelection
 from backend.app.modules.orders.schemas import OrderResponse
 from backend.app.modules.orders.service import OrderService
@@ -16,20 +15,7 @@ from backend.db.session import SessionLocal
 
 load_dotenv()
 
-PROMPT_DIR = Path(__file__).resolve().parents[2] / "prompts"
 model = ChatDeepSeek(model="deepseek-chat")
-
-
-def load_prompt(prompt_name: str) -> str:
-    prompt_path = PROMPT_DIR / prompt_name
-    if not prompt_path.is_file():
-        raise FileNotFoundError(f"Prompt file not found: {prompt_path}")
-    return prompt_path.read_text(encoding="utf-8")
-
-
-order_status_selection_prompt = SystemMessage(
-    content=load_prompt("order_status_selection.md")
-)
 
 
 async def fetch_orders(state: OrderState) -> dict:
@@ -79,17 +65,14 @@ def multi_order_decision(
 
 
 async def order_selection_question_maker(state: OrderState) -> dict:
-    selection = model.with_structured_output(OrderStatusSelection).invoke(
-        [
-            order_status_selection_prompt,
-            HumanMessage(
-                content=(
-                    f"Subject: {state.get('subject') or '(not provided)'}\n"
-                    f"Message: {state['message']}"
-                )
-            ),
-        ]
+    messages = format_prompt_messages(
+        "order_status_selection",
+        {
+            "subject": state.get("subject") or "(not provided)",
+            "message": state["message"],
+        },
     )
+    selection = model.with_structured_output(OrderStatusSelection).invoke(messages)
 
     if selection.requires_clarification or not selection.statuses:
         question = selection.clarification_question or (

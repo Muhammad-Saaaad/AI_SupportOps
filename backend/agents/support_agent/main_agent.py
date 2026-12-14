@@ -1,17 +1,8 @@
 # %%
-from typing import Literal
-
-from dotenv import load_dotenv
-from pydantic import BaseModel
-from langchain_deepseek import ChatDeepSeek
-from langchain_core.messages import HumanMessage, SystemMessage
-from langgraph.graph import StateGraph, START, END
-
-load_dotenv()
-
-# %%
 import sys
 from pathlib import Path
+
+from langgraph.graph import END, START, StateGraph
 
 working_dir = Path.cwd().resolve()
 repo_root = next(
@@ -24,47 +15,8 @@ if repo_root is None:
 if str(repo_root) not in sys.path:
     sys.path.insert(0, str(repo_root))
 
-# %%
-model = ChatDeepSeek(model='deepseek-chat', temperature=0)
-
-# %%
-from pathlib import Path
-
-
-def find_prompt_dir() -> Path:
-    working_dir = Path.cwd().resolve()
-    for base_dir in (working_dir, *working_dir.parents):
-        candidates = (
-            base_dir / "prompts",
-            base_dir / "agents" / "prompts",
-            base_dir / "backend" / "agents" / "prompts",
-        )
-        for candidate in candidates:
-            if (candidate / "main_router.md").is_file():
-                return candidate
-
-    raise FileNotFoundError(
-        f"Could not locate prompts/main_router.md from {working_dir}"
-    )
-
-
-PROMPT_DIR = find_prompt_dir()
-
-def load_prompt(prompt_name: str) -> str:
-    prompt_path = PROMPT_DIR / prompt_name
-
-    if not prompt_path.is_file():
-        raise FileNotFoundError(
-            f"Prompt file not found: {prompt_path}"
-        )
-
-    return prompt_path.read_text(encoding="utf-8")
-
-# %%
 from backend.agents.support_agent.states import RequestRoute, SupportState, InputState
 
-
-# %%
 from backend.agents.support_agent.main_agent.nodes import (
     RequestRouteClassification,
     gather_context,
@@ -76,8 +28,6 @@ from backend.agents.support_agent.main_agent.nodes import (
     route_after_main_agent,
 )
 
-# %%
-from langgraph.graph import END, START, StateGraph
 from backend.agents.support_agent.ticket_classifier.nodes import ticket_management_graph
 
 builder = StateGraph(SupportState)
