@@ -93,7 +93,7 @@ The agent is evaluated in LangSmith on a **held-out set of 40 labelled tickets**
 | Next action | 98% |
 | Human approval required | 95% |
 
-Return-eligibility checks compare the synthetic delivery dates with today's date, so those labels drift out of the 7-day window over time. Pinning a fixed reference date for evaluation runs is on the roadmap.
+Return-eligibility checks compare the synthetic delivery dates with today's date, so those labels drift out of the 7-day window over time.
 
 Evaluation code: `backend/agents/evaluation/experiments.ipynb`. In evaluation mode the graph skips database writes (ticket creation, approval queue, ticket updates) and returns the structured fields for scoring.
 
@@ -229,19 +229,6 @@ print(asyncio.run(run_support_agent(ticket)))
 The graph can also be opened in LangGraph Studio using `backend/agents/support_agent/langgraph.json`.
 
 > Prompts are loaded from LangSmith at pinned commits (see `prompt_loader.py`), so running the agent needs access to a LangSmith workspace that holds those prompts.
-
----
-
-## Roadmap
-
-- [ ] Expose the agent through a FastAPI endpoint
-- [ ] Prompt-injection guard in every prompt that receives customer text, plus injection test cases in the eval set
-- [ ] Store drafted replies as pending and require staff approval before any reply is sent
-- [ ] Fixed reference date for return-eligibility checks in evaluation runs, and more boundary return cases
-- [ ] Merge category, priority and review into one structured call to cut tokens and latency
-- [ ] Fuller audit trail per ticket (review reason, model, prompt versions, trace ID)
-- [ ] Integration tests for ticket creation, approval queue and ticket updates
-- [ ] Docker Compose, CI that runs the evaluation on every prompt change, and deployment
 
 ---
 
