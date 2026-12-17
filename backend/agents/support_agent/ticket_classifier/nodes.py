@@ -49,8 +49,35 @@ class TicketCategory(BaseModel):
     ]
 
 
+class TicketClassification(BaseModel):
+    category: Literal[
+        "delivery_tracking",
+        "delivery_delay",
+        "return_refund",
+        "damaged_wrong_item",
+        "warranty",
+        "cancellation",
+        "payment_problem",
+        "product_question",
+    ]
+    priority: Literal["High", "Medium", "Low"]
+    requires_review: bool
+    reason: str
+
+
 class RecommendedNextActionOutput(BaseModel):
     recommended_action: RecommendedAction
+
+
+def predict_category_priority_human_approval(
+    subject: str,
+    message: str,
+) -> TicketClassification:
+    messages = format_prompt_messages(
+        "predict_category_priority_human_approval",
+        {"subject": subject, "message": message},
+    )
+    return model.with_structured_output(TicketClassification).invoke(messages)
 
 
 def assign_priority(category: str, subject: str, message: str) -> str:
@@ -90,6 +117,11 @@ def classify_ticket_category(subject: str, message: str) -> dict:
 
 
 async def find_related_tickets(state: SupportState) -> dict:
+    """Ticket-graph node: load existing tickets the message may be about.
+
+    Returns up to 5 of this customer's tickets for the same verified order
+    as `existing_ticket_candidates`; [] when there is no verified order.
+    """
     order_id = (
         state.get("order_id")
         if state.get("order_id_available") is True
@@ -111,6 +143,13 @@ async def find_related_tickets(state: SupportState) -> dict:
 
 
 def ticket_manager(state: SupportState) -> dict:
+    """Ticket-graph node: choose what to do with the ticket.
+
+    Picks create_ticket, update_ticket, no_change, respond_only or clarify
+    (prompt `ticket_management_decision_maker`, returns a TicketDecision).
+    Skips the LLM and picks `clarify` if the main router already asked
+    the customer to clarify.
+    """
     request_route = state.get("request_route")
     if request_route is not None and request_route.requires_clarification:
         decision = TicketDecision(
@@ -159,6 +198,12 @@ def ticket_manager(state: SupportState) -> dict:
 
 
 def validate_ticket_decision(state: SupportState) -> dict:
+    """Ticket-graph node: guard the TicketDecision before routing on it.
+
+    An update or no-change must point at one of the candidate tickets;
+    otherwise it becomes `clarify`. Fills in a default clarification
+    question when one is missing.
+    """
     decision = state.get("ticket_decision")
     if decision is None:
         raise ValueError("ticket_manager did not return a ticket decision")
@@ -243,36 +288,47 @@ def route_after_action(state: SupportState) -> str:
 
 
 def classify_without_ticket_node(state: SupportState) -> dict:
-    classification = classify_ticket_category(
+    """Ticket-graph node `classify_without_ticket`: classify without saving.
+
+    Runs the combined classification and `recommend_next_action_node`, then
+    returns category, priority, requires_review, review_reason and
+    recommended_action. No ticket is created.
+    """
+    prediction = predict_category_priority_human_approval(
         state.get("subject") or "", state["message"]
     )
-    priority = assign_priority(
-        classification["category"],
-        state.get("subject") or "",
-        state["message"],
-    )
-    approval = human_approval(state.get("subject") or "", state["message"])
     classification_state = {
         **state,
-        **classification,
-        "priority": priority,
-        "requires_review": approval["requires_review"],
-        "review_reason": approval["reason"],
+        "category": prediction.category,
+        "priority": prediction.priority,
+        "requires_review": prediction.requires_review,
+        "review_reason": prediction.reason,
     }
     recommendation = recommend_next_action_node(classification_state)
     return {
-        **classification,
-        "priority": priority,
-        "requires_review": approval["requires_review"],
-        "review_reason": approval["reason"],
+        "category": prediction.category,
+        "priority": prediction.priority,
+        "requires_review": prediction.requires_review,
+        "review_reason": prediction.reason,
         **recommendation,
     }
 
 
 def classify_ticket_node(state: SupportState) -> dict:
-    return classify_ticket_category(
+    """Ticket-graph node `classify_ticket`: set the ticket's triage fields.
+
+    Returns category, priority, requires_review and review_reason from
+    `predict_category_priority_human_approval`.
+    """
+    prediction = predict_category_priority_human_approval(
         state.get("subject") or "", state["message"]
     )
+    return {
+        "category": prediction.category,
+        "priority": prediction.priority,
+        "requires_review": prediction.requires_review,
+        "review_reason": prediction.reason,
+    }
 
 
 def assign_priority_node(state: SupportState) -> dict:
@@ -306,6 +362,12 @@ HUMAN_ACTIONS = {
 
 
 def recommend_next_action_node(state: SupportState) -> dict:
+    """Ticket-graph node `recommend_next_action`: pick one RecommendedAction.
+
+    Uses the classification, retrieved policies, order and product
+    (prompt `recommend_next_action`). Raises ValueError if category,
+    priority or requires_review is not set yet.
+    """
     if state.get("category") is None or state.get("priority") is None:
         raise ValueError(
             "Ticket category and priority must be set before recommending an action"
@@ -390,6 +452,14 @@ def _order_action_context(order: dict | None) -> str:
 
 
 def execute_recommended_action_node(state: SupportState) -> dict:
+    """Ticket-graph node `execute_recommended_action`: check the action against data.
+
+    Deterministic, with no LLM and no database writes. Writes
+    `action_result`, sets `return_eligibility` (7-day window, policy P-03)
+    for returns, and sets `human_action_pending` when review is required
+    or the action is sensitive (HUMAN_ACTIONS, or a delayed or untracked
+    shipment). Raises ValueError for a missing or unknown action.
+    """
     action = state.get("recommended_action")
     if action is None:
         raise ValueError("A recommended action is required before action processing")
@@ -517,6 +587,13 @@ def execute_recommended_action_node(state: SupportState) -> dict:
 
 
 async def create_ticket_node(state: SupportState) -> dict:
+    """Ticket-graph node `create_ticket`: save a new ticket.
+
+    Stores category, priority, requires_review, recommended_action and
+    policy_refs. Status is `waiting_for_approval` when human action is
+    pending, otherwise `new`. Returns `ticket_id`. Raises ValueError if
+    classification or the recommended action is missing.
+    """
     if state.get("category") is None or state.get("priority") is None:
         raise ValueError(
             "Ticket category and priority must be classified before creation"
@@ -561,6 +638,14 @@ async def create_ticket_node(state: SupportState) -> dict:
 
 
 async def queue_human_action_node(state: SupportState) -> dict:
+    """Ticket-graph node `queue_human_action`: open an approval request.
+
+    When `human_action_pending`, inserts an ApprovalRequest (decision
+    "pending") whose reason combines the recommended action, the review
+    reason and the action result. These are the items on the admin
+    Approvals page. Returns `approval_request_id` (None if nothing was
+    queued).
+    """
     if state.get("human_action_pending") is not True:
         return {"approval_request_id": None}
 
@@ -588,6 +673,12 @@ async def queue_human_action_node(state: SupportState) -> dict:
 
 
 async def update_ticket_node(state: SupportState) -> dict:
+    """Ticket-graph node `update_ticket`: append a follow-up to an existing ticket.
+
+    Re-checks that the matched ticket belongs to this customer, then
+    appends the new message and update summary. The ticket's status is
+    not changed. Returns `ticket_id`.
+    """
     ticket_id = state.get("matched_ticket_id")
     if not ticket_id:
         raise ValueError(
@@ -616,6 +707,11 @@ async def update_ticket_node(state: SupportState) -> dict:
 
 
 def clarification_context_node(state: SupportState) -> dict:
+    """Ticket-graph node `clarification_context`: write the clarification text.
+
+    Builds a RequestRoute marked as needing clarification and calls
+    `handle_direct_response`. Returns the text as `clarification_context`.
+    """
     decision = state.get("ticket_decision")
     if decision is None or decision.action != "clarify":
         raise ValueError(
@@ -654,6 +750,12 @@ def clarification_context_node(state: SupportState) -> dict:
 
 
 def draft_ticket_response(state: SupportState) -> dict:
+    """Ticket-graph node `draft_response`: last step; draft the customer reply.
+
+    Uses everything gathered so far (prompt `ticket_customer_response`).
+    Returns the reply in `messages` and `draft_response`. The reply is only
+    drafted, never sent.
+    """
     decision = state.get("ticket_decision")
     if decision is None:
         raise ValueError(
@@ -703,8 +805,6 @@ workflow.add_node(
     "classify_without_ticket", classify_without_ticket_node
 )
 workflow.add_node("classify_ticket", classify_ticket_node)
-workflow.add_node("assign_priority", assign_priority_node)
-workflow.add_node("check_human_approval", check_human_approval_node)
 workflow.add_node("recommend_next_action", recommend_next_action_node)
 workflow.add_node("execute_recommended_action", execute_recommended_action_node)
 workflow.add_node("create_ticket", create_ticket_node)
@@ -729,9 +829,7 @@ workflow.add_conditional_edges(
     },
 )
 workflow.add_edge("classify_without_ticket", "draft_response")
-workflow.add_edge("classify_ticket", "assign_priority")
-workflow.add_edge("assign_priority", "check_human_approval")
-workflow.add_edge("check_human_approval", "recommend_next_action")
+workflow.add_edge("classify_ticket", "recommend_next_action")
 workflow.add_edge("recommend_next_action", "execute_recommended_action")
 workflow.add_conditional_edges(
     "execute_recommended_action",

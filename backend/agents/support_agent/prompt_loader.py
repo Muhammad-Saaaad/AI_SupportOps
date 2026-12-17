@@ -19,6 +19,11 @@ PROMPT_COMMITS = {
     "human_approval": "b9550db8f928aecd7189db55b08ff2f2e310587f731e257871a61451a15d051b",
     "clarification": "80e82b620c1d7e333567b72420534446887546457df6b7b2396c1b0f67606bd0",
     "extract_category": "188c515ca8f2bff985655fa8203169b27ff308628f045333c2b740421014c554",
+    "predict_category_priority_human_approval": "bfae1c1edb9b7b3501df474d2a7c47c6ab633f8ca5eece0e33ab8779c081c6f7",
+}
+
+PROMPT_OWNERS = {
+    "predict_category_priority_human_approval": "ticket-creation",
 }
 
 _client = Client()
@@ -30,7 +35,16 @@ def get_prompt(prompt_name: str) -> ChatPromptTemplate:
     if commit is None:
         raise KeyError(f"No pinned LangSmith commit configured for {prompt_name!r}")
 
-    prompt = _client.pull_prompt(f"{prompt_name}:{commit}")
+    owner = PROMPT_OWNERS.get(prompt_name)
+    identifier = (
+        f"{owner}/{prompt_name}:{commit}"
+        if owner
+        else f"{prompt_name}:{commit}"
+    )
+    prompt = _client.pull_prompt(
+        identifier,
+        dangerously_pull_public_prompt=owner is not None,
+    )
     if not isinstance(prompt, ChatPromptTemplate):
         raise TypeError(
             f"LangSmith prompt {prompt_name!r} must be a ChatPromptTemplate, "

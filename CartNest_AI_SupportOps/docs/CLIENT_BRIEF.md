@@ -19,11 +19,11 @@ Customers browse products, place orders on a website, pay by card/bank transfer/
 ## Product we're commissioning (TO-BE)
 Build **CartNest AI SupportOps**, an internal support-co-pilot with a customer-facing intake API. The AI must classify each ticket, check authenticated order details, retrieve policy evidence, draft a response, suggest a safe next action, and escalate or request human approval when appropriate.
 
-The AI is not an independent money-moving system. An authorized support representative remains responsible for sends, refunds, cancellations, and replacements.
+The AI is not an independent money-moving system. An authorized support representative remains responsible for refunds, cancellations, and replacements. A human sees the AI's draft reply only when human approval is required; otherwise they see nothing.
 
 ## Team roles
 - Customer: submits ticket, views own tickets and order status.
-- Support agent: reviews AI drafts, edits responses, approves low-risk ticket updates, escalates when necessary.
+- Support agent: reviews and edits AI drafts only when human approval is required (otherwise sees nothing), approves low-risk ticket updates, escalates when necessary.
 - Support manager: approves sensitive refunds/cancellations/replacements and audits decisions.
 - Administrator: manages policies, product catalogue, integrations, and access.
 

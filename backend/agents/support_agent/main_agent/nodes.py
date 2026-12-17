@@ -21,6 +21,12 @@ class ParseOrderId(BaseModel):
 
 
 def parse_ids(state: InputState) -> SupportState:
+    """Graph node `extract_order_id`: first step of the main graph.
+
+    Uses the caller's `order_id` when given; otherwise asks the LLM
+    (prompt `order_id_extraction`) to pull one out of the message.
+    Returns a full SupportState with every other field reset to None.
+    """
     order_id = state.order_id
     if order_id is None:
         response = model.with_structured_output(ParseOrderId).invoke(
@@ -64,6 +70,11 @@ def parse_ids(state: InputState) -> SupportState:
 
 
 async def order_exists(state: SupportState) -> dict:
+    """Graph node `check_order_id`: keep the order ID only if it is the customer's.
+
+    Looks the order up by (customer_id, order_id). Sets
+    `order_id_available`; an unknown or foreign order clears `order_id`.
+    """
     order_id = state.get("order_id")
     if not order_id:
         return {"order_id": None, "order_id_available": False}
@@ -78,6 +89,12 @@ async def order_exists(state: SupportState) -> dict:
 
 
 def RequestRouteClassification(state: SupportState) -> dict:
+    """Graph node `main_agent`: decide what context the request needs.
+
+    Calls the LLM (prompt `main_router`) for a RequestRoute: the request
+    type, which lookups to run (order, product, policy), and whether the
+    customer must clarify first.
+    """
     messages = format_prompt_messages(
         "main_router",
         {
@@ -113,6 +130,12 @@ def route_after_main_agent(state: SupportState) -> list[str]:
 
 
 async def product_lookup(state: SupportState) -> dict:
+    """Graph node `product_lookup`: find the product named in the message.
+
+    Matches catalog names inside the subject and message and keeps the
+    longest match. Returns `product_info` as JSON-ready data, or None.
+    Raises ValueError if two equally specific names both match.
+    """
     query = "\n".join(
         part for part in (state.get("subject"), state["message"]) if part
     )
@@ -149,6 +172,13 @@ def handle_direct_response(state: SupportState) -> dict:
 
 
 def policy_rag(state: SupportState) -> dict:
+    """Graph node `policy_rag`: retrieve the policies relevant to the message.
+
+    Runs a top-4 similarity search on the Qdrant knowledge base. Returns
+    `policy_context` (joined chunk text) and `policy_ref`
+    (document_id -> chunk text). Raises ValueError on a chunk without a
+    document_id or a duplicate document_id.
+    """
     from backend.agents.rag.rag_pipeline import loaded_vector_store
 
     query = (
@@ -173,10 +203,21 @@ def policy_rag(state: SupportState) -> dict:
 
 
 def gather_context(state: dict) -> dict:
+    """Graph node `gather_context`: join point after the parallel lookups.
+
+    Registered with defer=True so it waits for every branch that ran.
+    Returns the state unchanged.
+    """
     return state
 
 
 async def order_lookup_node(state: SupportState) -> dict:
+    """Graph node `order_lookup`: run the order sub-graph and copy back its result.
+
+    Returns `order_info`, `product_info`, `order_id`, `order_id_available`
+    and `order_selection_question` (a question asking which order the
+    customer means, or None).
+    """
     order_state = {
         "customer_id": state["customer_id"],
         "order_id": state.get("order_id"),

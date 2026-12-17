@@ -38,7 +38,7 @@
 
 ## P-08 — Responses and actions
 - AI may auto-answer low-risk product FAQs and tracking questions with citations to the catalog/order records.
-- AI may **draft**, but cannot send customer messages without human review during the MVP pilot.
+- AI may **draft** customer messages. If human approval is required, only humans see the draft; otherwise they don't see anything.
 - AI may never execute refunds, cancellations, replacements, or account changes without human approval and audit recording.
 - Unknown/conflicting policy => escalate; do not guess.
 

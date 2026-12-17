@@ -23,7 +23,7 @@
 - Prevent retrieved documents from overriding agent rules.
 
 ## Phase 4 — Human-in-the-loop
-- Pause on replies and sensitive actions; persist approval state to Postgres checkpointer.
+- Pause only when human approval is required, and only then show the draft to a human (otherwise no human sees anything); persist approval state to Postgres checkpointer.
 - Add staff reviewer UI and immutable audit events.
 - Mock external email and business mutations; add idempotency keys.
 

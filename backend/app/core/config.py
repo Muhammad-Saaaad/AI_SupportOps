@@ -15,3 +15,11 @@ class Settings:
     ADMIN_EMAIL = os.getenv("ADMIN_EMAIL", "admin@cartnest.example.test").lower()
     ADMIN_PASSWORD = os.getenv("ADMIN_PASSWORD", "Admin123!")
     CUSTOMER_DEFAULT_PASSWORD = os.getenv("CUSTOMER_DEFAULT_PASSWORD", "Customer123!")
+    # Comma-separated list of browser origins allowed to call the API.
+    FRONTEND_ORIGINS = [
+        origin.strip()
+        for origin in os.getenv(
+            "FRONTEND_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
+        ).split(",")
+        if origin.strip()
+    ]

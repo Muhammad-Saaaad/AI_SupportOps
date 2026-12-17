@@ -1,8 +1,9 @@
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.db.models import User
 from backend.db.session import get_db
-from backend.app.modules.auth.dependencies import require_admin
+from backend.app.modules.auth.dependencies import get_current_user, require_admin
 from backend.app.modules.customers.schemas import (
     CustomerCreate,
     CustomerResponse,
@@ -23,12 +24,23 @@ async def create_customer(
 
 
 @router.get("", response_model=list[CustomerResponse])
-async def list_customers(offset: int = 0, limit: int = 100, db: AsyncSession = Depends(get_db)):
+async def list_customers(
+    offset: int = 0,
+    limit: int = 100,
+    db: AsyncSession = Depends(get_db),
+    admin=Depends(require_admin),
+):
     return await CustomerService(db).list(offset, limit)
 
 
 @router.get("/{customer_id}", response_model=CustomerResponse)
-async def get_customer(customer_id: str, db: AsyncSession = Depends(get_db)):
+async def get_customer(
+    customer_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    if user.role != "admin" and user.customer_id != customer_id:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Customer not found")
     return await CustomerService(db).get(customer_id)
 
 

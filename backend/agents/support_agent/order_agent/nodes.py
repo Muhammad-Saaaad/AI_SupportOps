@@ -19,6 +19,11 @@ model = ChatDeepSeek(model="deepseek-chat")
 
 
 async def fetch_orders(state: OrderState) -> dict:
+    """Order-graph node: load the verified order for this customer.
+
+    Returns `order_info` as a one-item list, or [] when no owned order ID
+    is available.
+    """
     if not state.get("order_id_available") or not state.get("order_id"):
         return {"order_info": []}
 
@@ -46,6 +51,11 @@ async def fetch_product(product_id: str) -> dict:
 
 
 async def fetch_first_order_product(state: OrderState) -> dict:
+    """Order-graph node: load the product of the first order into `product_info`.
+
+    Returns {} when there are no orders. Raises ValueError if the order
+    has no product ID.
+    """
     orders = state.get("order_info") or []
     if not orders:
         return {}
@@ -65,6 +75,14 @@ def multi_order_decision(
 
 
 async def order_selection_question_maker(state: OrderState) -> dict:
+    """Order-graph node: find the order the customer means when no ID was given.
+
+    Asks the LLM (prompt `order_status_selection`) which order statuses fit
+    the message, then lists the customer's 10 most recent orders in those
+    statuses. One match is selected automatically (order and product
+    loaded). Several matches, or none, return an `order_selection_question`
+    for the customer.
+    """
     messages = format_prompt_messages(
         "order_status_selection",
         {
@@ -147,6 +165,7 @@ async def order_selection_question_maker(state: OrderState) -> dict:
 
 
 def gather_order_context(state: OrderState) -> dict:
+    """Order-graph node: last step; return the order fields to the main graph."""
     return {
         "order_selection_question": state.get("order_selection_question"),
         "order_info": state.get("order_info"),
