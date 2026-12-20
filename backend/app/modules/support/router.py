@@ -12,9 +12,12 @@ from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.models import User
+from backend.db.session import get_db
 from backend.app.modules.auth.dependencies import get_current_user
+from backend.app.modules.tickets.service import TicketService
 
 logger = logging.getLogger(__name__)
 
@@ -56,7 +59,9 @@ class AskRequest(BaseModel):
 
 @router.post("/ask")
 async def ask_support_agent(
-    payload: AskRequest, user: User = Depends(get_current_user)
+    payload: AskRequest,
+    user: User = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db),
 ):
     if user.role == "admin":
         if not payload.customer_id:
@@ -86,10 +91,25 @@ async def ask_support_agent(
         order_id=payload.order_id,
     )
     try:
-        return await run_support_agent(ticket, evaluation_mode=False)
+        result = await run_support_agent(ticket, evaluation_mode=False)
     except Exception as exc:  # noqa: BLE001
         logger.exception("Support agent run failed")
         raise HTTPException(
             status.HTTP_502_BAD_GATEWAY,
             f"The support agent failed while answering: {exc}",
         ) from exc
+
+    reply_held = result.pop("reply_held", False)
+    created_ticket = result.pop("created_ticket", False)
+    if reply_held:
+        result["human_approval_required"] = True
+        if user.role != "admin":
+            result["draft_response"] = "A team member will reply soon."
+    elif (
+        user.role == "customer"
+        and created_ticket
+        and result.get("ticket_id")
+        and (result.get("draft_response") or "").strip()
+    ):
+        await TicketService(db).record_instant_first_reply(result["ticket_id"], customer_id)
+    return result

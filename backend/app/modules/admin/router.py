@@ -95,6 +95,7 @@ async def get_stats(db: AsyncSession = Depends(get_db)):
         .select_from(ApprovalRequest)
         .where(ApprovalRequest.decision == "pending")
     )
+    reply_counts = await grouped(Ticket.first_reply_route)
     return {
         "totals": {
             "tickets": await total(Ticket),
@@ -104,6 +105,10 @@ async def get_stats(db: AsyncSession = Depends(get_db)):
             "users": await total(User),
         },
         "pending_approvals": pending.scalar_one(),
+        "tickets_by_first_reply": {
+            "instant": reply_counts.get("instant", 0),
+            "held": reply_counts.get("held", 0),
+        },
         "tickets_by_status": await grouped(Ticket.status),
         "tickets_by_priority": await grouped(Ticket.priority),
         "tickets_by_category": await grouped(Ticket.category),

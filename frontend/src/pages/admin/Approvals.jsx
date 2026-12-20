@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../../lib/api.js";
 import { formatDate, humanize, timeAgo } from "../../lib/format.js";
@@ -18,25 +18,28 @@ const PRIORITY_RANK = { high: 0, medium: 1, low: 2 };
 function DecisionBar({ approval, onDone }) {
   const toast = useToast();
   const [note, setNote] = useState("");
+  const [editing, setEditing] = useState(false);
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
-
-  useEffect(() => {
-    setNote("");
-    setError(null);
-  }, [approval.id]);
+  const hasDraft = Boolean(approval.draft);
+  const approveLabel = hasDraft ? "Send reply" : "Approve";
+  const rejectLabel = hasDraft ? "Revise" : "Reject";
 
   async function decide(decision) {
     setBusy(decision);
     setError(null);
     try {
-      await api.reviewApproval(approval.id, {
+      const reviewed = await api.reviewApproval(approval.id, {
         decision,
-        note: note.trim() || null,
+        note: decision === "rejected" || !hasDraft ? note.trim() || null : null,
       });
-      toast(decision === "approved" ? "Approved" : "Rejected", decision === "approved" ? "good" : "danger");
+      if (hasDraft) {
+        toast(decision === "approved" ? "Reply sent" : "Revised draft ready for review", "good");
+      } else {
+        toast(decision === "approved" ? "Approved" : "Rejected", decision === "approved" ? "good" : "danger");
+      }
       window.dispatchEvent(new Event("approvals:changed"));
-      await onDone();
+      await onDone(reviewed.next_approval_id);
     } catch (err) {
       setError(err);
     } finally {
@@ -45,26 +48,50 @@ function DecisionBar({ approval, onDone }) {
   }
 
   return (
-    <section className="decision" aria-label="Your decision">
+    <form
+      className="decision"
+      aria-label="Your decision"
+      onSubmit={(event) => {
+        event.preventDefault();
+        if (editing && note.trim() && !busy) decide("rejected");
+      }}
+    >
       <h3>Your decision</h3>
-      <Field label="Note for the record (optional)">
-        <textarea
-          rows={2}
-          value={note}
-          onChange={(e) => setNote(e.target.value)}
-          placeholder="Why you approved or rejected this"
-        />
-      </Field>
+      {(editing || !hasDraft) && (
+        <Field label={editing ? (hasDraft ? "What should change?" : "Why are you rejecting this?") : "Note for the record (optional)"}>
+          <textarea
+            rows={3}
+            value={note}
+            onChange={(event) => setNote(event.target.value)}
+            required={editing}
+            maxLength={5000}
+            disabled={Boolean(busy)}
+          />
+        </Field>
+      )}
       <ErrorNote error={error} />
       <div className="decision-actions">
-        <button className="btn btn-danger-outline" disabled={Boolean(busy)} onClick={() => decide("rejected")}>
-          {busy === "rejected" ? "Rejecting…" : "Reject"}
-        </button>
-        <button className="btn btn-primary" disabled={Boolean(busy)} onClick={() => decide("approved")}>
-          {busy === "approved" ? "Approving…" : "Approve"}
-        </button>
+        {editing ? (
+          <>
+            <button type="button" className="btn btn-quiet" disabled={Boolean(busy)} onClick={() => setEditing(false)}>
+              Cancel
+            </button>
+            <button type="submit" className="btn btn-primary" disabled={Boolean(busy) || !note.trim()}>
+              {busy === "rejected" ? (hasDraft ? "Revising…" : "Rejecting…") : rejectLabel}
+            </button>
+          </>
+        ) : (
+          <>
+            <button type="button" className="btn btn-danger-outline" disabled={Boolean(busy)} onClick={() => setEditing(true)}>
+              {rejectLabel}
+            </button>
+            <button type="button" className="btn btn-primary" disabled={Boolean(busy)} onClick={() => decide("approved")}>
+              {busy === "approved" ? (hasDraft ? "Sending…" : "Approving…") : approveLabel}
+            </button>
+          </>
+        )}
       </div>
-    </section>
+    </form>
   );
 }
 
@@ -86,9 +113,14 @@ export default function Approvals() {
   });
   const selected = list.find((a) => String(a.id) === approvalId) || (approvalId ? null : list[0]);
 
-  async function afterDecision() {
+  async function afterDecision(nextApprovalId) {
     const fresh = await reload();
     setRefreshKey((k) => k + 1);
+    if (nextApprovalId) {
+      setFilter("pending");
+      navigate(`/admin/approvals/${nextApprovalId}`, { replace: true });
+      return;
+    }
     const next = (fresh || []).find((a) => a.decision === "pending" && a.id !== selected?.id);
     navigate(next && filter === "pending" ? `/admin/approvals/${next.id}` : "/admin/approvals", {
       replace: true,
@@ -190,8 +222,15 @@ export default function Approvals() {
                     </div>
                   )}
 
+                  {selected.draft && (
+                    <div>
+                      <h3>Reply draft</h3>
+                      <p className="message-body">{selected.draft.content}</p>
+                    </div>
+                  )}
+
                   {selected.decision === "pending" ? (
-                    <DecisionBar approval={selected} onDone={afterDecision} />
+                    <DecisionBar key={selected.id} approval={selected} onDone={afterDecision} />
                   ) : (
                     <div className={`note ${selected.decision === "approved" ? "note-good" : "note-error"}`}>
                       {humanize(selected.decision)} by {selected.reviewed_by || "unknown"} on{" "}

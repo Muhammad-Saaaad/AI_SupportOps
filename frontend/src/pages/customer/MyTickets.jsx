@@ -25,6 +25,26 @@ const STATUS_COPY = {
   closed: "This request is closed.",
 };
 
+function TicketReplies({ ticketId }) {
+  const { data: replies, error, loading, reload } = useAsync(
+    () => api.ticketReplies(ticketId),
+    [ticketId]
+  );
+
+  if (error) return <ErrorNote error={error} onRetry={reload} />;
+  if (loading && !replies) return <Loading />;
+  if (!replies?.length) return null;
+
+  return (
+    <section className="stack" aria-label="Support replies">
+      <h3>Support replies</h3>
+      {replies.map((reply) => (
+        <p className="message-body" key={reply.id}>{reply.content}</p>
+      ))}
+    </section>
+  );
+}
+
 export default function MyTickets() {
   const { ticketId } = useParams();
   const navigate = useNavigate();
@@ -99,6 +119,7 @@ export default function MyTickets() {
                   <h3>Your message</h3>
                   <p className="message-body">{selected.message}</p>
                 </div>
+                <TicketReplies key={selected.ticket_id} ticketId={selected.ticket_id} />
               </article>
             ) : (
               <Empty title="Choose a request">Pick one from the list to see its details.</Empty>

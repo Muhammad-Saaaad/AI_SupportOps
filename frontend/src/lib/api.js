@@ -95,6 +95,7 @@ export const api = {
   // tickets
   tickets: (query) => request("/tickets", { query: { limit: 500, ...query } }),
   ticket: (id) => request(`/tickets/${id}`),
+  ticketReplies: (id) => request(`/tickets/${id}/replies`),
   ticketEvents: (id) => request(`/tickets/${id}/events`),
   createTicket: (body) => request("/tickets", { method: "POST", body }),
   updateTicket: (id, body) => request(`/tickets/${id}`, { method: "PATCH", body }),

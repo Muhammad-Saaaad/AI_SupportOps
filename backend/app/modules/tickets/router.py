@@ -1,6 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
-from sqlalchemy import delete
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.models import ApprovalRequest, Draft, Order, TicketEvent, User
@@ -9,6 +9,7 @@ from backend.app.modules.auth.dependencies import get_current_user, require_admi
 from backend.app.modules.tickets.events import TicketEventResponse, list_events
 from backend.app.modules.tickets.schemas import (
     TicketCreate,
+    TicketReplyResponse,
     TicketResponse,
     TicketUpdate,
 )
@@ -98,6 +99,22 @@ async def get_ticket(
     ticket = await TicketService(db).get(ticket_id)
     ensure_can_view(user, ticket.customer_id)
     return ticket
+
+
+@router.get("/{ticket_id}/replies", response_model=list[TicketReplyResponse])
+async def get_ticket_replies(
+    ticket_id: str,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    ticket = await TicketService(db).get(ticket_id)
+    ensure_can_view(user, ticket.customer_id)
+    replies = await db.scalars(
+        select(Draft)
+        .where(Draft.ticket_id == ticket_id, Draft.status == "sent")
+        .order_by(Draft.created_at, Draft.id)
+    )
+    return replies.all()
 
 
 @router.get("/{ticket_id}/events", response_model=list[TicketEventResponse])

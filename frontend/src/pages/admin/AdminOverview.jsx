@@ -5,7 +5,7 @@ import { humanize, timeAgo } from "../../lib/format.js";
 import { useAsync } from "../../lib/useAsync.js";
 import { Badge, ErrorNote, Loading, PageHead } from "../../components/ui.jsx";
 
-function Breakdown({ title, counts, linkFor }) {
+function Breakdown({ title, counts, linkFor, labels }) {
   const entries = Object.entries(counts || {}).sort((a, b) => b[1] - a[1]);
   const max = Math.max(1, ...entries.map(([, n]) => n));
   return (
@@ -16,7 +16,7 @@ function Breakdown({ title, counts, linkFor }) {
       ) : (
         <ul className="bars">
           {entries.map(([key, n]) => {
-            const label = humanize(key === "unset" ? "not set" : key);
+            const label = labels?.[key] ?? humanize(key === "unset" ? "not set" : key);
             return (
               <li key={key}>
                 {linkFor ? <Link to={linkFor(key)}>{label}</Link> : <span>{label}</span>}
@@ -89,6 +89,12 @@ export default function AdminOverview() {
               </Link>
             ))}
           </dl>
+
+          <Breakdown
+            title="First ticket reply"
+            counts={stats.tickets_by_first_reply}
+            labels={{ instant: "Replied instantly", held: "Held for staff review" }}
+          />
 
           <div className="three-col">
             <Breakdown

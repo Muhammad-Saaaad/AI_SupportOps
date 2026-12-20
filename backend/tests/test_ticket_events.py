@@ -5,6 +5,7 @@ SQLite, so no LLM is involved.
 """
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 from sqlalchemy import select
@@ -14,7 +15,7 @@ from backend.app.modules.approvals.service import ApprovalService
 from backend.app.modules.tickets.schemas import TicketCreate, TicketUpdate
 from backend.app.modules.tickets.service import TicketService
 from backend.db.base import Base
-from backend.db.models import ApprovalRequest, Customer, Order, Product, Ticket, TicketEvent
+from backend.db.models import ApprovalRequest, Customer, Draft, Order, Product, Ticket, TicketEvent
 
 pytestmark = pytest.mark.anyio
 
@@ -90,6 +91,7 @@ async def test_approval_service_marks_ticket_and_records_event(Session):
 
 @pytest.fixture
 def agent_nodes(Session, monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "stub-deepseek-key")
     nodes = pytest.importorskip(
         "backend.agents.support_agent.ticket_classifier.nodes",
         reason="agent dependencies are not installed",
@@ -104,21 +106,23 @@ async def test_agent_nodes_write_through_services(Session, agent_nodes):
         "order_id": "CN-00001",
         "order_id_available": True,
         "order_info": [],
-        "subject": "Cancel please",
-        "message": "Please cancel CN-00001",
-        "category": "cancellation",
+        "subject": "Refund please",
+        "message": "Please refund CN-00001",
+        "category": "return_refund",
         "priority": "Medium",
         "requires_review": True,
-        "review_reason": "Cancellation needs approval",
-        "recommended_action": "propose_cancellation_for_approval",
-        "action_result": "Eligible for a cancellation request.",
+        "review_reason": "Refund needs approval",
+        "recommended_action": "check_return_eligibility_and_propose_case",
+        "action_result": "Staff can review the refund request.",
         "human_action_pending": True,
-        "policy_ref": {"P-06": "Cancellation"},
+        "policy_ref": {"P-03": "Returns"},
     }
 
     created = await agent_nodes.create_ticket_node(state)
     ticket_id = created["ticket_id"]
-    queued = await agent_nodes.queue_human_action_node({**state, "ticket_id": ticket_id})
+    queued = await agent_nodes.queue_human_action_node(
+        {**state, "ticket_id": ticket_id, "draft_response": "Could you share photos?"}
+    )
     await agent_nodes.update_ticket_node({
         **state,
         "matched_ticket_id": ticket_id,
@@ -129,17 +133,71 @@ async def test_agent_nodes_write_through_services(Session, agent_nodes):
     async with Session() as db:
         ticket = await db.get(Ticket, ticket_id)
         approval = await db.get(ApprovalRequest, queued["approval_request_id"])
+        draft = await db.get(Draft, approval.draft_id)
     assert ticket.status == "waiting_for_approval"
+    assert ticket.first_reply_route == "held"
     assert "Customer follow-up: Any update?" in ticket.message
     assert approval.decision == "pending"
-    assert approval.requested_by == "support_agent"
+    assert approval.requested_by == "agent"
+    assert (draft.ticket_id, draft.status, draft.content) == (
+        ticket_id, "pending", "Could you share photos?"
+    )
 
     events = await events_for(Session, ticket_id)
     assert [e.event_type for e in events] == [
         "ticket_created", "approval_requested", "customer_followup"]
-    assert {e.actor_id for e in events} == {"support_agent"}
-    assert events[0].details["review_reason"] == "Cancellation needs approval"
+    assert [e.actor_id for e in events] == ["support_agent", "agent", "support_agent"]
+    assert events[0].details["review_reason"] == "Refund needs approval"
+    assert events[1].details["draft_id"] == draft.id
     assert events[2].details["update_summary"] == "Customer is asking for progress"
+
+
+@pytest.mark.parametrize("hold,evaluation_mode", [(True, False), (False, False), (True, True)])
+async def test_ticket_graph_queues_only_live_held_drafts(Session, agent_nodes, monkeypatch, hold, evaluation_mode):
+    from langchain.messages import AIMessage
+
+    structured_outputs = {
+        agent_nodes.TicketDecision: {
+            "action": "create_ticket", "reason": "New ticket", "matched_ticket_id": None,
+            "update_summary": None, "clarification_question": None,
+        },
+        agent_nodes.TicketClassification: {
+            "category": "return_refund" if hold else "delivery_tracking",
+            "priority": "Medium", "requires_review": hold, "reason": "Classified",
+        },
+        agent_nodes.RecommendedNextActionOutput: {
+            "recommended_action": (
+                "check_return_eligibility_and_propose_case" if hold else "read_tracking_and_explain"
+            ),
+        },
+    }
+    draft_text = "Thanks for sharing the details."
+
+    def structured(schema):
+        return SimpleNamespace(invoke=lambda _: schema(**structured_outputs[schema]))
+
+    model = SimpleNamespace(
+        invoke=lambda _: AIMessage(content=draft_text), with_structured_output=structured
+    )
+    monkeypatch.setattr(agent_nodes, "model", model)
+    monkeypatch.setattr(agent_nodes, "format_prompt_messages", lambda *args, **kwargs: [])
+    result = await agent_nodes.ticket_management_graph.ainvoke({
+        "customer_id": "C0001", "subject": "Help with my order",
+        "message": "I need help with this order", "evaluation_mode": evaluation_mode,
+    })
+    assert result["draft_response"] == draft_text
+    async with Session() as db:
+        tickets = (await db.scalars(select(Ticket))).all()
+        drafts = (await db.scalars(select(Draft))).all()
+        approvals = (await db.scalars(select(ApprovalRequest))).all()
+    assert len(tickets) == int(not evaluation_mode)
+    if hold and not evaluation_mode:
+        assert len(drafts) == len(approvals) == 1
+        assert drafts[0].content == draft_text
+        assert approvals[0].draft_id == drafts[0].id
+        assert result["approval_request_id"] == approvals[0].id
+    else:
+        assert not drafts and not approvals
 
 
 async def test_reviewing_an_approval_records_event(Session):

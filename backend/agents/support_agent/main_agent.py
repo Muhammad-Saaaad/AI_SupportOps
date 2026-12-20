@@ -29,6 +29,7 @@ from backend.agents.support_agent.main_agent.nodes import (
 )
 
 from backend.agents.support_agent.ticket_classifier.nodes import ticket_management_graph
+from backend.app.modules.approvals.service import PENDING_TICKET_STATUS
 
 builder = StateGraph(SupportState)
 builder.add_node("extract_order_id", parse_ids)
@@ -98,5 +99,22 @@ async def run_support_agent(
     result = await graph.ainvoke(
         {**ticket.model_dump(), "evaluation_mode": evaluation_mode}
     )
-    return evaluation_output(result)
+    output = evaluation_output(result)
+    if not evaluation_mode:
+        matched_ticket_id = result.get("matched_ticket_id")
+        decision = result.get("ticket_decision")
+        output["created_ticket"] = decision is not None and decision.action == "create_ticket"
+        held_followup = (
+            decision is not None
+            and decision.action in {"update_ticket", "no_change"}
+            and any(
+                candidate["ticket_id"] == matched_ticket_id
+                and candidate["status"] == PENDING_TICKET_STATUS
+                for candidate in result.get("existing_ticket_candidates") or []
+            )
+        )
+        output["reply_held"] = result.get("approval_request_id") is not None or held_followup
+        if held_followup:
+            output["ticket_id"] = matched_ticket_id
+    return output
 

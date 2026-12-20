@@ -17,7 +17,7 @@ from backend.agents.support_agent.states import (
     SupportState,
     TicketDecision,
 )
-from backend.app.modules.approvals.service import ApprovalService
+from backend.app.modules.approvals.service import AGENT_REQUESTER, ApprovalService
 from backend.app.modules.tickets.schemas import TicketCreate, TicketUpdate
 from backend.app.modules.tickets.service import TicketService
 from backend.db.session import SessionLocal
@@ -288,6 +288,18 @@ def route_after_action(state: SupportState) -> str:
     if state.get("evaluation_mode") is True:
         return "draft_response"
     return "create_ticket"
+
+
+def route_after_draft(state: SupportState) -> str:
+    decision = state.get("ticket_decision")
+    if (
+        not state.get("evaluation_mode")
+        and decision is not None
+        and decision.action == "create_ticket"
+        and state.get("human_action_pending") is True
+    ):
+        return "queue_human_action"
+    return END
 
 
 def classify_without_ticket_node(state: SupportState) -> dict:
@@ -593,8 +605,8 @@ async def create_ticket_node(state: SupportState) -> dict:
     """Ticket-graph node `create_ticket`: save a new ticket.
 
     Stores category, priority, requires_review, recommended_action and
-    policy_refs. Status is `waiting_for_approval` when human action is
-    pending, otherwise `new`. Saved through TicketService.create, which
+    policy_refs. The queue step sets `waiting_for_approval` when the draft
+    is saved. Uses TicketService.create, which
     records a `ticket_created` event by `support_agent`. Returns `ticket_id`.
     Raises ValueError if classification or the recommended action is missing.
     """
@@ -623,7 +635,6 @@ async def create_ticket_node(state: SupportState) -> dict:
     human_action_pending = (
         state.get("human_action_pending") is True or state["requires_review"]
     )
-    status = "waiting_for_approval" if human_action_pending else "new"
     payload = TicketCreate(
         customer_id=state["customer_id"],
         order_id=order_id,
@@ -632,7 +643,6 @@ async def create_ticket_node(state: SupportState) -> dict:
         category=state["category"],
         priority=state["priority"],
         requires_review=state["requires_review"],
-        status=status,
         recommended_action=recommended_action,
         policy_refs=state.get("policy_ref") or {},
     )
@@ -652,21 +662,22 @@ async def create_ticket_node(state: SupportState) -> dict:
 async def queue_human_action_node(state: SupportState) -> dict:
     """Ticket-graph node `queue_human_action`: open an approval request.
 
-    When `human_action_pending`, opens an ApprovalRequest (decision
-    "pending") through ApprovalService, which also records an
+    When `human_action_pending`, saves the reply and its linked approval
+    through ApprovalService, which also records an
     `approval_requested` event. Its reason combines the recommended action,
     the review reason and the action result. These are the items on the
     admin Approvals page. Returns `approval_request_id` (None if nothing was
     queued).
     """
-    if state.get("human_action_pending") is not True:
+    if state.get("evaluation_mode") or state.get("human_action_pending") is not True:
         return {"approval_request_id": None}
 
     ticket_id = state.get("ticket_id")
     recommended_action = state.get("recommended_action")
-    if not ticket_id or not recommended_action:
+    draft = state.get("draft_response")
+    if not ticket_id or not recommended_action or not draft or not draft.strip():
         raise ValueError(
-            "A created ticket and recommended action are required to queue human work"
+            "A created ticket, recommended action, and draft are required to queue human work"
         )
 
     reason_parts = [
@@ -678,10 +689,10 @@ async def queue_human_action_node(state: SupportState) -> dict:
         request = await ApprovalService(db).request(
             ticket_id,
             "\n\n".join(part for part in reason_parts if part),
-            requested_by=AGENT_ACTOR,
-            # create_ticket_node already set the ticket's status.
-            mark_ticket_pending=False,
+            requested_by=AGENT_REQUESTER,
             details={"via": AGENT_ACTOR, "recommended_action": recommended_action},
+            draft_content=draft,
+            citations=list(state.get("policy_ref") or {}),
         )
     return {"approval_request_id": request.id}
 
@@ -768,7 +779,7 @@ def clarification_context_node(state: SupportState) -> dict:
 
 
 def draft_ticket_response(state: SupportState) -> dict:
-    """Ticket-graph node `draft_response`: last step; draft the customer reply.
+    """Ticket-graph node `draft_response`: draft the customer reply.
 
     Uses everything gathered so far (prompt `ticket_customer_response`).
     Returns the reply in `messages` and `draft_response`. The reply is only
@@ -857,9 +868,13 @@ workflow.add_conditional_edges(
         "draft_response": "draft_response",
     },
 )
-workflow.add_edge("create_ticket", "queue_human_action")
-workflow.add_edge("queue_human_action", "draft_response")
+workflow.add_edge("create_ticket", "draft_response")
+workflow.add_edge("queue_human_action", END)
 workflow.add_edge("update_ticket", "draft_response")
 workflow.add_edge("clarification_context", "draft_response")
-workflow.add_edge("draft_response", END)
+workflow.add_conditional_edges(
+    "draft_response",
+    route_after_draft,
+    {"queue_human_action": "queue_human_action", END: END},
+)
 ticket_management_graph = workflow.compile()
