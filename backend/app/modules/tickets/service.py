@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.models import Ticket
@@ -55,6 +55,19 @@ class TicketService:
             commit=False,
         )
         return await self.repository.create(ticket)
+
+    async def record_instant_first_reply(self, ticket_id: str, customer_id: str) -> None:
+        db = self.repository.db
+        await db.execute(
+            update(Ticket)
+            .where(
+                Ticket.ticket_id == ticket_id,
+                Ticket.customer_id == customer_id,
+                Ticket.first_reply_route.is_(None),
+            )
+            .values(first_reply_route="instant")
+        )
+        await db.commit()
 
     async def update(
         self,

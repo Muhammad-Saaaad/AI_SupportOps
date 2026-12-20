@@ -199,6 +199,12 @@ Create a `.env` file in the project root. Names only; use your own values.
 
 ### 4. Run the API
 
+For an existing CartNest database, apply migrations from the project root before starting the updated API.
+
+```bash
+python -m alembic -c backend/alembic.ini upgrade head
+```
+
 ```bash
 uvicorn backend.app.main:app --reload
 ```

@@ -8,10 +8,13 @@ from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from backend.app.main import app
+from backend.app.modules.approvals import service as approvals
 from backend.app.modules.auth.security import hash_password
+from backend.app.modules.support import router as support
 from backend.db.base import Base
 from backend.db.models import ApprovalRequest, Customer, Order, Product, Ticket, User
 from backend.db.session import get_db
@@ -27,7 +30,7 @@ def anyio_backend():
 
 
 @pytest.fixture
-async def client():
+async def database():
     engine = create_async_engine("sqlite+aiosqlite:///:memory:")
     async with engine.begin() as conn:
         await conn.run_sync(Base.metadata.create_all)
@@ -61,15 +64,20 @@ async def client():
         db.add(ApprovalRequest(ticket_id="T-000001", reason="Cancellation needs approval"))
         await db.commit()
 
+    yield Session
+    await engine.dispose()
+
+
+@pytest.fixture
+async def client(database):
     async def override_get_db():
-        async with Session() as session:
+        async with database() as session:
             yield session
 
     app.dependency_overrides[get_db] = override_get_db
     async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as c:
         yield c
     app.dependency_overrides.clear()
-    await engine.dispose()
 
 
 async def login(client, email, admin=False):
@@ -208,6 +216,171 @@ async def test_admin_can_request_approval_and_delete_ticket(client):
     assert created.json()["ticket"]["status"] == "waiting_for_approval"
     assert (await client.delete("/tickets/T-000001", headers=admin)).status_code == 204
     assert (await client.get("/approvals", headers=admin)).json() == []
+
+
+@pytest.fixture
+async def hub_approval(database):
+    async with database() as db:
+        db.add(Ticket(
+            ticket_id="T-HUB", customer_id="C0001", order_id="CN-00001",
+            subject="Damaged USB hub", message="The USB hub arrived damaged.",
+            recommended_action="request_evidence_and_propose_replacement_case",
+            policy_refs={"P-04": "Damaged items"},
+        ))
+        await db.commit()
+        approval = await approvals.ApprovalService(db).request(
+            "T-HUB", "Staff must review the reply", requested_by="agent",
+            draft_content="Could you send photos of the damage?", citations=["P-04"],
+        )
+        return approval.id
+
+
+@pytest.mark.parametrize("revise_first", [False, True])
+async def test_staff_sends_only_the_approved_draft(client, hub_approval, monkeypatch, revise_first):
+    admin = await login(client, "admin@example.test", admin=True)
+    customer = await login(client, "c0001@example.test")
+    other_customer = await login(client, "c0002@example.test")
+    replies_url = "/tickets/T-HUB/replies"
+    review_url = f"/approvals/{hub_approval}/review"
+
+    assert (await client.get(replies_url, headers=customer)).json() == []
+    assert (await client.get(replies_url, headers=other_customer)).status_code == 404
+    assert (await client.get("/admin/stats", headers=admin)).json()["tickets_by_first_reply"] == {
+        "instant": 0, "held": 1
+    }
+    before = (await client.get(f"/approvals/{hub_approval}", headers=admin)).json()
+    draft = before["draft"]
+    assert draft["status"] == "pending"
+    expected_content = "Could you send photos of the damage?"
+    assert draft["content"] == expected_content
+
+    if revise_first:
+        blank = await client.post(review_url, headers=admin, json={"decision": "rejected", "note": " "})
+        assert blank.status_code == 422
+
+        async def revise(content, note, customer_message, policy_refs):
+            assert content == draft["content"]
+            assert note == "Also ask for the order number"
+            assert customer_message == "The USB hub arrived damaged."
+            assert policy_refs == {"P-04": "Damaged items"}
+            return "Could you send photos of the damage and share your order number?"
+
+        monkeypatch.setattr(approvals, "revise_draft", revise)
+        review = await client.post(review_url, headers=admin, json={
+            "decision": "rejected", "note": " Also ask for the order number ",
+        })
+        assert review.status_code == 200, review.text
+        assert review.json()["draft"]["status"] == "rejected"
+        assert review.json()["ticket"]["status"] == "waiting_for_approval"
+        next_id = review.json()["next_approval_id"]
+        pending = (await client.get("/approvals?decision=pending&ticket_id=T-HUB", headers=admin)).json()
+        assert [approval["id"] for approval in pending] == [next_id]
+        assert pending[0]["draft"]["id"] != draft["id"]
+        assert pending[0]["draft"]["status"] == "pending"
+        expected_content = "Could you send photos of the damage and share your order number?"
+        assert pending[0]["draft"]["content"] == expected_content
+        assert (await client.get(replies_url, headers=customer)).json() == []
+        assert (await client.post(review_url, headers=admin, json={"decision": "approved"})).status_code == 409
+        review_url = f"/approvals/{next_id}/review"
+
+    sent = await client.post(review_url, headers=admin, json={"decision": "approved"})
+    assert sent.status_code == 200, sent.text
+    assert sent.json()["ticket"]["status"] == "responded"
+    assert sent.json()["draft"]["status"] == "sent"
+    assert (await client.get(replies_url, headers=customer)).json() == [
+        {"id": sent.json()["draft_id"], "content": expected_content}
+    ]
+    assert (await client.get(replies_url, headers=other_customer)).status_code == 404
+    assert (await client.post(review_url, headers=admin, json={"decision": "approved"})).status_code == 409
+    assert (await client.get("/admin/stats", headers=admin)).json()["tickets_by_first_reply"] == {
+        "instant": 0, "held": 1
+    }
+    events = (await client.get("/tickets/T-HUB/events", headers=admin)).json()
+    assert events[-1]["event_type"] == "reply_sent"
+    assert events[-1]["actor_id"] == "admin@example.test"
+    if revise_first:
+        revised = next(event for event in events if event["event_type"] == "draft_revised")
+        assert revised["details"]["note"] == "Also ask for the order number"
+        assert revised["details"]["new_draft_id"] == sent.json()["draft_id"]
+
+
+async def test_failed_revision_keeps_the_original_pending(client, hub_approval, monkeypatch):
+    async def fail(*args):
+        raise TimeoutError
+
+    monkeypatch.setattr(approvals, "revise_draft", fail)
+    admin = await login(client, "admin@example.test", admin=True)
+    approval_url = f"/approvals/{hub_approval}"
+    before = (await client.get(approval_url, headers=admin)).json()
+    failed = await client.post(
+        f"{approval_url}/review", headers=admin, json={"decision": "rejected", "note": "Make it shorter"}
+    )
+    assert failed.status_code == 502
+    assert (await client.get(approval_url, headers=admin)).json() == before
+
+
+async def test_support_chat_hides_held_drafts_from_customers(client, monkeypatch):
+    class Input(BaseModel):
+        customer_id: str
+        message: str
+
+    async def run_agent(ticket, *, evaluation_mode):
+        return {"draft_response": "Could you send photos?", "reply_held": ticket.message == "held"}
+
+    monkeypatch.setattr(support, "load_agent", lambda: (run_agent, Input))
+    customer = await login(client, "c0001@example.test")
+    admin = await login(client, "admin@example.test", admin=True)
+    held = await client.post("/support/ask", headers=customer, json={"message": "held"})
+    assert held.json()["draft_response"] == "A team member will reply soon."
+    assert held.json()["human_approval_required"] is True
+    immediate = await client.post("/support/ask", headers=customer, json={"message": "immediate"})
+    assert immediate.json()["draft_response"] == "Could you send photos?"
+    staff = await client.post(
+        "/support/ask", headers=admin, json={"message": "held", "customer_id": "C0001"}
+    )
+    assert staff.json()["draft_response"] == "Could you send photos?"
+
+
+async def test_first_reply_counts_only_new_customer_tickets(client, database, monkeypatch):
+    class Input(BaseModel):
+        customer_id: str
+        message: str
+
+    async with database() as db:
+        for ticket_id in ("T-INSTANT", "T-CONSOLE", "T-EMPTY"):
+            db.add(Ticket(ticket_id=ticket_id, customer_id="C0001", subject="Help", message="Help"))
+        await db.commit()
+
+    async def run_agent(ticket, *, evaluation_mode):
+        ticket_id = {
+            "new": "T-INSTANT", "console": "T-CONSOLE", "blank": "T-EMPTY", "follow-up": "T-000001"
+        }.get(ticket.message)
+        return {
+            "ticket_id": ticket_id,
+            "created_ticket": ticket.message in {"new", "console", "blank"},
+            "draft_response": "  " if ticket.message == "blank" else "Here's your reply.",
+        }
+
+    monkeypatch.setattr(support, "load_agent", lambda: (run_agent, Input))
+    customer = await login(client, "c0001@example.test")
+    other_customer = await login(client, "c0002@example.test")
+    admin = await login(client, "admin@example.test", admin=True)
+    for message in ("new", "new", "blank", "chat only"):
+        result = await client.post("/support/ask", headers=customer, json={"message": message})
+        assert result.status_code == 200
+        assert "created_ticket" not in result.json()
+    assert (await client.post(
+        "/support/ask", headers=other_customer, json={"message": "follow-up"}
+    )).status_code == 200
+    assert (await client.post(
+        "/support/ask", headers=admin, json={"customer_id": "C0001", "message": "console"}
+    )).status_code == 200
+    assert (await client.get("/admin/stats", headers=admin)).json()["tickets_by_first_reply"] == {
+        "instant": 1, "held": 0
+    }
+    async with database() as db:
+        instant = await db.get(Ticket, "T-INSTANT")
+        assert instant.first_reply_route == "instant"
 
 
 async def test_admin_cannot_delete_self(client):

@@ -34,3 +34,9 @@ class TicketResponse(TicketCreate):
     created_at: datetime
     updated_at: datetime
     model_config = ConfigDict(from_attributes=True)
+
+
+class TicketReplyResponse(BaseModel):
+    id: int
+    content: str
+    model_config = ConfigDict(from_attributes=True)

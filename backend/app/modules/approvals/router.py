@@ -9,6 +9,7 @@ from backend.app.modules.approvals.schemas import (
     ApprovalCreate,
     ApprovalResponse,
     ApprovalReview,
+    ApprovalReviewResponse,
 )
 from backend.app.modules.approvals.service import ApprovalService
 from backend.app.modules.auth.dependencies import require_admin
@@ -22,7 +23,7 @@ router = APIRouter(
 async def load_approval(db: AsyncSession, approval_id: int) -> ApprovalRequest:
     result = await db.execute(
         select(ApprovalRequest)
-        .options(selectinload(ApprovalRequest.ticket))
+        .options(selectinload(ApprovalRequest.ticket), selectinload(ApprovalRequest.draft))
         .where(ApprovalRequest.id == approval_id)
     )
     approval = result.scalar_one_or_none()
@@ -41,7 +42,7 @@ async def list_approvals(
 ):
     statement = (
         select(ApprovalRequest)
-        .options(selectinload(ApprovalRequest.ticket))
+        .options(selectinload(ApprovalRequest.ticket), selectinload(ApprovalRequest.draft))
         .order_by(ApprovalRequest.created_at.desc(), ApprovalRequest.id.desc())
         .offset(offset)
         .limit(limit)
@@ -74,19 +75,22 @@ async def request_approval(
     return await load_approval(db, approval.id)
 
 
-@router.post("/{approval_id}/review", response_model=ApprovalResponse)
+@router.post("/{approval_id}/review", response_model=ApprovalReviewResponse)
 async def review_approval(
     approval_id: int,
     payload: ApprovalReview,
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    await ApprovalService(db).review(
+    _, successor = await ApprovalService(db).review(
         approval_id,
         payload.decision,
         reviewed_by=admin.email,
         note=payload.note,
     )
-    # Re-load so the embedded ticket reflects server-side timestamps.
+    next_approval_id = successor.id if successor is not None else None
     db.expire_all()
-    return await load_approval(db, approval_id)
+    approval = ApprovalResponse.model_validate(await load_approval(db, approval_id))
+    return ApprovalReviewResponse(
+        **approval.model_dump(), next_approval_id=next_approval_id
+    )
