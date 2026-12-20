@@ -2,10 +2,15 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 
-from sqlalchemy import select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
-from backend.db.models import Order
+from backend.db.ids import next_prefixed_id
+from backend.db.models import Order, OrderCheckout, Product
+
+
+ORDER_CREATION_LOCK = 1245786198
 
 
 class OrderRepository:
@@ -46,6 +51,35 @@ class OrderRepository:
         )
         result = await self.db.execute(statement)
         return list(result.scalars().all())
+
+    async def lock_creation(self) -> None:
+        if self.db.get_bind().dialect.name == "postgresql":
+            # Serialize reads of the next CN- number until the order commits.
+            await self.db.execute(select(func.pg_advisory_xact_lock(ORDER_CREATION_LOCK)))
+
+    async def next_order_id(self) -> str:
+        return await next_prefixed_id(self.db, Order, Order.order_id, "CN-", 5)
+
+    async def get_checkout(self, customer_id: str, request_id: str) -> OrderCheckout | None:
+        statement = (
+            select(OrderCheckout)
+            .options(selectinload(OrderCheckout.order))
+            .where(OrderCheckout.customer_id == customer_id, OrderCheckout.request_id == request_id)
+        )
+        return await self.db.scalar(statement)
+
+    async def reserve_stock(self, product_id: str, quantity: int, unit_price_pkr: int) -> bool:
+        result = await self.db.execute(
+            update(Product)
+            .where(
+                Product.product_id == product_id,
+                Product.price_pkr == unit_price_pkr,
+                Product.stock_units >= quantity,
+            )
+            .values(stock_units=Product.stock_units - quantity)
+            .returning(Product.product_id)
+        )
+        return result.scalar_one_or_none() is not None
 
     async def create(self, order: Order) -> Order:
         self.db.add(order)

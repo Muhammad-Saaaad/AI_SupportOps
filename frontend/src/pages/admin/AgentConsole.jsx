@@ -1,5 +1,4 @@
-import { useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useOutletContext } from "react-router-dom";
 import { api } from "../../lib/api.js";
 import { humanize, SUBJECTS } from "../../lib/format.js";
 import { useAsync } from "../../lib/useAsync.js";
@@ -7,39 +6,16 @@ import { Badge, ErrorNote, Field, KeyValues, PageHead } from "../../components/u
 
 export default function AgentConsole() {
   const { data: customers } = useAsync(() => api.customers(), []);
-  const [form, setForm] = useState({ customer_id: "", order_id: "", subject: "", message: "" });
+  const { form, result, error, busy, elapsed, setField, run } = useOutletContext();
   const { data: orders } = useAsync(
     () => (form.customer_id ? api.orders({ customer_id: form.customer_id }) : Promise.resolve([])),
     [form.customer_id]
   );
-  const [result, setResult] = useState(null);
-  const [error, setError] = useState(null);
-  const [busy, setBusy] = useState(false);
-  const [elapsed, setElapsed] = useState(null);
+  const set = (name) => (event) => setField(name, event.target.value);
 
-  const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value, ...(k === "customer_id" ? { order_id: "" } : {}) }));
-
-  async function run(e) {
+  function handleSubmit(e) {
     e.preventDefault();
-    setBusy(true);
-    setError(null);
-    setResult(null);
-    const started = performance.now();
-    try {
-      const response = await api.ask({
-        customer_id: form.customer_id,
-        message: form.message,
-        subject: form.subject || null,
-        order_id: form.order_id || null,
-      });
-      setResult(response);
-      window.dispatchEvent(new Event("approvals:changed"));
-    } catch (err) {
-      setError(err);
-    } finally {
-      setElapsed(((performance.now() - started) / 1000).toFixed(1));
-      setBusy(false);
-    }
+    run();
   }
 
   return (
@@ -49,7 +25,7 @@ export default function AgentConsole() {
         lede="Send a message to the support agent as if a customer wrote it. This runs the real agent: it can create tickets and approval requests."
       />
       <div className="two-col">
-        <form className="panel form-grid" onSubmit={run}>
+        <form className="panel form-grid" onSubmit={handleSubmit}>
           <Field label="Customer">
             <select required value={form.customer_id} onChange={set("customer_id")}>
               <option value="">Choose a customer</option>

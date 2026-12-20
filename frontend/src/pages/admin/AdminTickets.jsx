@@ -1,5 +1,5 @@
 import { useMemo, useState } from "react";
-import { useNavigate, useParams, useSearchParams } from "react-router-dom";
+import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { api } from "../../lib/api.js";
 import {
   CATEGORIES,
@@ -24,6 +24,23 @@ import {
   useToast,
 } from "../../components/ui.jsx";
 import { TicketContext } from "./TicketContext.jsx";
+
+const priorityRanks = new Map(PRIORITIES.map((priority, index) => [priority.toLowerCase(), index]));
+
+function priorityRank(ticket) {
+  return priorityRanks.get(ticket.priority?.trim().toLowerCase()) ?? PRIORITIES.length;
+}
+
+async function loadTickets(status, customerId) {
+  const tickets = [];
+  const limit = 500;
+  let page;
+  do {
+    page = await api.tickets({ status, customer_id: customerId, offset: tickets.length, limit });
+    tickets.push(...page);
+  } while (page.length === limit);
+  return tickets;
+}
 
 const EDIT_FIELDS = [
   { name: "status", label: "Status", type: "select", required: true, options: TICKET_STATUSES },
@@ -81,10 +98,16 @@ function TicketModal({ ticketId, onClose, onChanged }) {
   const toast = useToast();
   const [refreshKey, setRefreshKey] = useState(0);
   const { data: ticket, error, loading, reload } = useAsync(() => api.ticket(ticketId), [ticketId]);
-  const { data: approvals, reload: reloadApprovals } = useAsync(
+  const {
+    data: approvals,
+    error: approvalsError,
+    loading: approvalsLoading,
+    reload: reloadApprovals,
+  } = useAsync(
     () => api.approvals({ ticket_id: ticketId }),
     [ticketId]
   );
+  const pendingApproval = approvals?.find((approval) => approval.decision === "pending");
 
   const refresh = async () => {
     await Promise.all([reload(), reloadApprovals()]);
@@ -112,9 +135,12 @@ function TicketModal({ ticketId, onClose, onChanged }) {
             />
             <section className="stack-sm">
               <h3>Approvals</h3>
-              {(approvals || []).length === 0 ? (
+              <ErrorNote error={approvalsError} onRetry={reloadApprovals} />
+              {approvalsLoading && !approvals && <Loading label="Loading approvals" />}
+              {approvals?.length === 0 && !approvalsLoading && !approvalsError && (
                 <p className="muted small">No approval requests for this ticket.</p>
-              ) : (
+              )}
+              {approvals?.length > 0 && (
                 <ul className="rows">
                   {approvals.map((a) => (
                     <li key={a.id} className="row-item">
@@ -131,7 +157,14 @@ function TicketModal({ ticketId, onClose, onChanged }) {
                 </ul>
               )}
               <div className="row-actions">
-                <RequestApproval ticket={ticket} onDone={refresh} />
+                {pendingApproval && (
+                  <Link className="btn btn-quiet" to={`/admin/approvals/${pendingApproval.id}`}>
+                    Review approval #{pendingApproval.id}
+                  </Link>
+                )}
+                {approvals && !pendingApproval && !approvalsLoading && !approvalsError && (
+                  <RequestApproval ticket={ticket} onDone={refresh} />
+                )}
                 <ConfirmButton
                   prompt={`Delete ${ticket.ticket_id}? Its history and approvals are deleted too.`}
                   onConfirm={async () => {
@@ -164,24 +197,31 @@ export default function AdminTickets() {
   const status = params.get("status") || "";
   const customerId = params.get("customer_id") || "";
   const [search, setSearch] = useState("");
-  const [priority, setPriority] = useState("");
+  const priority = params.get("priority") || "";
+  const oldestFirst = params.get("date") === "oldest";
 
   const { data, error, loading, reload } = useAsync(
-    () => api.tickets({ status: status || undefined, customer_id: customerId || undefined }),
+    () => loadTickets(status, customerId),
     [status, customerId]
   );
 
   const tickets = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return (data || []).filter(
+    const matches = (data || []).filter(
       (t) =>
-        (!priority || t.priority?.toLowerCase() === priority.toLowerCase()) &&
+        (!priority || t.priority?.trim().toLowerCase() === priority) &&
         (!q ||
           [t.ticket_id, t.subject, t.message, t.customer_id, t.order_id]
             .filter(Boolean)
             .some((v) => v.toLowerCase().includes(q)))
     );
-  }, [data, search, priority]);
+    return matches.sort((a, b) => {
+      const rank = priorityRank(a) - priorityRank(b);
+      if (rank) return rank;
+      const opened = Date.parse(a.created_at) - Date.parse(b.created_at);
+      return oldestFirst ? opened : -opened;
+    });
+  }, [data, search, priority, oldestFirst]);
 
   const setParam = (key, value) => {
     const next = new URLSearchParams(params);
@@ -198,7 +238,7 @@ export default function AdminTickets() {
         </button>
       </PageHead>
 
-      <div className="filters">
+      <div className="filters ticket-filters">
         <Field label="Search">
           <input
             type="search"
@@ -218,13 +258,22 @@ export default function AdminTickets() {
           </select>
         </Field>
         <Field label="Priority">
-          <select value={priority} onChange={(e) => setPriority(e.target.value)}>
-            <option value="">Any</option>
+          <select value={priority} onChange={(e) => setParam("priority", e.target.value)}>
+            <option value="">All priorities</option>
             {PRIORITIES.map((p) => (
-              <option key={p} value={p}>
-                {humanize(p)}
+              <option key={p} value={p.toLowerCase()}>
+                {p}
               </option>
             ))}
+          </select>
+        </Field>
+        <Field label="Date opened">
+          <select
+            value={oldestFirst ? "oldest" : ""}
+            onChange={(e) => setParam("date", e.target.value)}
+          >
+            <option value="">Newest first</option>
+            <option value="oldest">Oldest first</option>
           </select>
         </Field>
         <Field label="Customer ID">
@@ -249,9 +298,9 @@ export default function AdminTickets() {
                 <th>Subject</th>
                 <th>Customer</th>
                 <th>Category</th>
-                <th>Priority</th>
+                <th aria-sort="descending">Priority ↓</th>
                 <th>Status</th>
-                <th>Opened</th>
+                <th className="nowrap">Opened {oldestFirst ? "↑" : "↓"}</th>
               </tr>
             </thead>
             <tbody>
@@ -270,7 +319,7 @@ export default function AdminTickets() {
                   <td>
                     <Badge value={t.status} />
                   </td>
-                  <td className="nowrap">{formatDate(t.created_at, false)}</td>
+                  <td className="nowrap">{formatDate(t.created_at)}</td>
                 </tr>
               ))}
             </tbody>
@@ -280,6 +329,7 @@ export default function AdminTickets() {
 
       {ticketId && (
         <TicketModal
+          key={ticketId}
           ticketId={ticketId}
           onClose={() => navigate(`/admin/tickets?${params}`)}
           onChanged={reload}

@@ -74,6 +74,7 @@ export const api = {
 
   // catalog / customers / orders
   products: () => request("/products", { query: { limit: 500 } }),
+  product: (id) => request(`/products/${encodeURIComponent(id)}`),
   createProduct: (body) => request("/products", { method: "POST", body }),
   updateProduct: (id, body) => request(`/products/${id}`, { method: "PATCH", body }),
   deleteProduct: (id) => request(`/products/${id}`, { method: "DELETE" }),
@@ -87,6 +88,7 @@ export const api = {
   orders: (query) => request("/orders", { query: { limit: 500, ...query } }),
   order: (id) => request(`/orders/${id}`),
   createOrder: (body) => request("/orders", { method: "POST", body }),
+  checkout: (body) => request("/orders/checkout", { method: "POST", body }),
   updateOrder: (id, body) => request(`/orders/${id}`, { method: "PATCH", body }),
   deleteOrder: (id) => request(`/orders/${id}`, { method: "DELETE" }),
 

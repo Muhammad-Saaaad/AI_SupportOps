@@ -18,7 +18,12 @@ class TicketRepository:
         offset: int = 0,
         limit: int = 100,
     ) -> list[Ticket]:
-        statement = select(Ticket).offset(offset).limit(limit).order_by(Ticket.created_at.desc())
+        statement = (
+            select(Ticket)
+            .order_by(Ticket.created_at.desc(), Ticket.ticket_id.desc())
+            .offset(offset)
+            .limit(limit)
+        )
         if customer_id:
             statement = statement.where(Ticket.customer_id == customer_id)
         if status:

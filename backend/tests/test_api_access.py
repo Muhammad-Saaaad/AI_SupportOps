@@ -4,6 +4,7 @@ Run from the repository root:  python -m pytest backend/tests -q
 """
 
 from datetime import datetime, timezone
+from uuid import uuid4
 
 import pytest
 from httpx import ASGITransport, AsyncClient
@@ -113,7 +114,56 @@ async def test_customer_ticket_ignores_triage_fields_and_checks_order(client):
                                json={"status": "closed"})).status_code == 403
 
 
-async def test_admin_reviews_pending_approval(client):
+async def test_customer_checkout_records_order_and_reserves_stock_once(client):
+    customer = await login(client, "c0001@example.test")
+    other_customer = await login(client, "c0002@example.test")
+    checkout = {
+        "product_id": "P001", "quantity": 2, "unit_price_pkr": 5000,
+        "request_id": str(uuid4()),
+    }
+    assert (await client.post("/orders/checkout", json=checkout)).status_code == 401
+    forbidden_fields = await client.post(
+        "/orders/checkout", headers=customer, json={**checkout, "customer_id": "C0002"}
+    )
+    assert forbidden_fields.status_code == 422
+    changed_price = await client.post(
+        "/orders/checkout", headers=customer, json={**checkout, "unit_price_pkr": 1}
+    )
+    assert changed_price.status_code == 409
+    assert (await client.get("/products/P001")).json()["stock_units"] == 3
+
+    placed = await client.post("/orders/checkout", headers=customer, json=checkout)
+    assert placed.status_code == 201, placed.text
+    order = placed.json()
+    assert order["customer_id"] == "C0001"
+    assert order["quantity"] == 2
+    assert order["total_pkr"] == 10000
+    assert order["order_status"] == "placed"
+    assert order["payment_status"] == "pending"
+    assert order["payment_method"] == "cash_on_delivery"
+
+    repeated = await client.post("/orders/checkout", headers=customer, json=checkout)
+    assert repeated.status_code == 201, repeated.text
+    assert repeated.json()["order_id"] == order["order_id"]
+    changed_quantity = await client.post(
+        "/orders/checkout", headers=customer, json={**checkout, "quantity": 1}
+    )
+    assert changed_quantity.status_code == 409
+    short_stock = await client.post(
+        "/orders/checkout", headers=other_customer, json={**checkout, "request_id": str(uuid4())}
+    )
+    assert short_stock.status_code == 409
+    assert (await client.get("/products/P001")).json()["stock_units"] == 1
+
+    order_url = f"/orders/{order['order_id']}"
+    assert (await client.get(order_url, headers=customer)).json() == order
+    assert (await client.get(order_url, headers=other_customer)).status_code == 404
+    orders = (await client.get("/orders", headers=customer)).json()
+    assert {item["order_id"] for item in orders} == {"CN-00001", order["order_id"]}
+
+
+@pytest.mark.parametrize("decision", ["approved", "rejected"])
+async def test_admin_reviews_pending_approval(client, decision):
     customer = await login(client, "c0001@example.test")
     assert (await client.get("/approvals", headers=customer)).status_code == 403
 
@@ -122,24 +172,31 @@ async def test_admin_reviews_pending_approval(client):
     assert len(pending) == 1 and pending[0]["ticket"]["ticket_id"] == "T-000001"
 
     approval_id = pending[0]["id"]
-    review = await client.post(f"/approvals/{approval_id}/review", headers=admin,
-                               json={"decision": "approved", "note": "OK to cancel"})
+    # Older clients can still send ticket_status. The decision controls the status.
+    review = await client.post(
+        f"/approvals/{approval_id}/review",
+        headers=admin,
+        json={"decision": decision, "note": "Reviewed", "ticket_status": "closed"},
+    )
     assert review.status_code == 200, review.text
-    assert review.json()["decision"] == "approved"
+    assert review.json()["decision"] == decision
     assert review.json()["reviewed_by"] == "admin@example.test"
-    assert review.json()["ticket"]["status"] == "approved"
+    assert review.json()["ticket"]["status"] == decision
 
+    opposite_decision = "rejected" if decision == "approved" else "approved"
     again = await client.post(f"/approvals/{approval_id}/review", headers=admin,
-                              json={"decision": "rejected"})
+                              json={"decision": opposite_decision})
     assert again.status_code == 409
 
     events = (await client.get("/tickets/T-000001/events", headers=admin)).json()
     assert events[-1]["event_type"] == "approval_reviewed"
-    assert events[-1]["details"]["note"] == "OK to cancel"
+    assert events[-1]["details"]["note"] == "Reviewed"
+    assert events[-1]["details"]["status_from"] == "waiting_for_approval"
+    assert events[-1]["details"]["status_to"] == decision
 
     stats = (await client.get("/admin/stats", headers=admin)).json()
     assert stats["pending_approvals"] == 0
-    assert stats["tickets_by_status"]["approved"] == 1
+    assert stats["tickets_by_status"][decision] == 1
 
 
 async def test_admin_can_request_approval_and_delete_ticket(client):
@@ -148,6 +205,7 @@ async def test_admin_can_request_approval_and_delete_ticket(client):
                                 json={"ticket_id": "T-000001", "reason": "Second look"})
     assert created.status_code == 201, created.text
     assert created.json()["requested_by"] == "admin@example.test"
+    assert created.json()["ticket"]["status"] == "waiting_for_approval"
     assert (await client.delete("/tickets/T-000001", headers=admin)).status_code == 204
     assert (await client.get("/approvals", headers=admin)).json() == []
 

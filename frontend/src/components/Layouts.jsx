@@ -2,10 +2,12 @@ import { useState } from "react";
 import { NavLink, Navigate, Outlet, useLocation } from "react-router-dom";
 import {
   BadgeCheck, Boxes, Contact, House, LayoutDashboard, LogOut, Menu, MessagesSquare,
-  Package, Sparkles, Ticket, Users, X,
+  Package, ShoppingBag, Sparkles, Ticket, UserRound, Users, X,
 } from "lucide-react";
 import { useAuth } from "../lib/auth.jsx";
+import { useAgentConsole } from "../lib/useAgentConsole.js";
 import { Loading } from "./ui.jsx";
+import "../pages/customer/portal.css";
 
 export function Brand({ to = "/" }) {
   return (
@@ -42,6 +44,7 @@ const ADMIN_LINKS = [
 
 export function AdminLayout({ pendingCount }) {
   const { user, logout } = useAuth();
+  const agentConsole = useAgentConsole(user.id);
   const [menuOpen, setMenuOpen] = useState(false);
   return (
     <div className="admin-shell">
@@ -79,34 +82,50 @@ export function AdminLayout({ pendingCount }) {
         </div>
       </aside>
       <main className="admin-main">
-        <Outlet />
+        <Outlet context={agentConsole} />
       </main>
     </div>
   );
 }
 
+const CUSTOMER_LINKS = [
+  { to: "/portal", label: "Home", Icon: House, end: true },
+  { to: "/portal/products", label: "Products", Icon: ShoppingBag },
+  { to: "/portal/orders", label: "My orders", shortLabel: "Orders", Icon: Package },
+  { to: "/portal/tickets", label: "My requests", shortLabel: "Requests", Icon: Ticket },
+  { to: "/portal/assistant", label: "Ask for help", shortLabel: "Help", Icon: MessagesSquare },
+];
+
 export function CustomerLayout() {
-  const { customer, user, logout } = useAuth();
+  const { customer, user } = useAuth();
   return (
-    <div className="portal-shell">
-      <header className="topbar">
-        <Brand to="/portal" />
-        <nav className="topnav">
-          <NavLink to="/portal" end>
-            <House size={17} /> Home
+    <div className="customer-portal">
+      <header className="customer-header">
+        <div className="customer-header-inner">
+          <Brand to="/portal" />
+          <nav className="customer-nav" aria-label="Customer navigation">
+            {CUSTOMER_LINKS.map(({ to, label, shortLabel, Icon, end }) => (
+              <NavLink key={to} to={to} end={end} aria-label={label}>
+                <Icon size={17} aria-hidden="true" />
+                {shortLabel ? (
+                  <>
+                    <span className="customer-nav-label">{label}</span>
+                    <span className="customer-nav-short">{shortLabel}</span>
+                  </>
+                ) : label}
+              </NavLink>
+            ))}
+          </nav>
+          <NavLink className="customer-account-link" to="/portal/profile" aria-label="My profile">
+            <span className="customer-avatar"><UserRound size={18} aria-hidden="true" /></span>
+            <span className="customer-account-name">
+              <strong>My profile</strong>
+              <span>{customer?.name || user?.email}</span>
+            </span>
           </NavLink>
-          <NavLink to="/portal/assistant"><MessagesSquare size={17} /> Ask for help</NavLink>
-          <NavLink to="/portal/tickets"><Ticket size={17} /> My requests</NavLink>
-          <NavLink to="/portal/orders"><Package size={17} /> My orders</NavLink>
-        </nav>
-        <div className="topbar-user">
-          <span className="who">{customer?.name || user?.email}</span>
-          <button className="btn btn-quiet btn-sm" onClick={() => logout()}>
-            <LogOut size={16} /> Sign out
-          </button>
         </div>
       </header>
-      <main className="portal-main">
+      <main className="customer-main">
         <Outlet />
       </main>
     </div>

@@ -1,6 +1,15 @@
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import UUID4, BaseModel, ConfigDict, Field
+
+
+class OrderCheckoutRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    product_id: str = Field(min_length=1, max_length=32)
+    quantity: int = Field(strict=True, ge=1, le=2**31 - 1)
+    unit_price_pkr: int = Field(strict=True, ge=0, le=2**31 - 1)
+    request_id: UUID4
 
 
 class OrderCreate(BaseModel):

@@ -57,6 +57,21 @@ class Order(Base):
     tickets: Mapped[list[Ticket]] = relationship(back_populates="order")
 
 
+class OrderCheckout(Base):
+    __tablename__ = "order_checkouts"
+
+    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.customer_id"), primary_key=True)
+    request_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    order_id: Mapped[str] = mapped_column(
+        ForeignKey("orders.order_id", ondelete="CASCADE"), nullable=False, index=True
+    )
+    product_id: Mapped[str] = mapped_column(String(32), nullable=False)
+    quantity: Mapped[int] = mapped_column(Integer, nullable=False)
+    unit_price_pkr: Mapped[int] = mapped_column(Integer, nullable=False)
+
+    order: Mapped[Order] = relationship()
+
+
 class Ticket(Base):
     __tablename__ = "tickets"
 

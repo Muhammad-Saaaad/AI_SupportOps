@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../../lib/api.js";
-import { TICKET_STATUSES, formatDate, humanize, timeAgo } from "../../lib/format.js";
+import { formatDate, humanize, timeAgo } from "../../lib/format.js";
 import { useAsync } from "../../lib/useAsync.js";
 import { Badge, Empty, ErrorNote, Field, Loading, PageHead, useToast } from "../../components/ui.jsx";
 import { TicketContext } from "./TicketContext.jsx";
@@ -18,13 +18,11 @@ const PRIORITY_RANK = { high: 0, medium: 1, low: 2 };
 function DecisionBar({ approval, onDone }) {
   const toast = useToast();
   const [note, setNote] = useState("");
-  const [status, setStatus] = useState("");
   const [busy, setBusy] = useState(null);
   const [error, setError] = useState(null);
 
   useEffect(() => {
     setNote("");
-    setStatus("");
     setError(null);
   }, [approval.id]);
 
@@ -35,11 +33,10 @@ function DecisionBar({ approval, onDone }) {
       await api.reviewApproval(approval.id, {
         decision,
         note: note.trim() || null,
-        ticket_status: status || null,
       });
       toast(decision === "approved" ? "Approved" : "Rejected", decision === "approved" ? "good" : "danger");
       window.dispatchEvent(new Event("approvals:changed"));
-      onDone();
+      await onDone();
     } catch (err) {
       setError(err);
     } finally {
@@ -57,16 +54,6 @@ function DecisionBar({ approval, onDone }) {
           onChange={(e) => setNote(e.target.value)}
           placeholder="Why you approved or rejected this"
         />
-      </Field>
-      <Field label="Move ticket to" hint="Leave as default to use Approved or Rejected">
-        <select value={status} onChange={(e) => setStatus(e.target.value)}>
-          <option value="">Default</option>
-          {TICKET_STATUSES.map((s) => (
-            <option key={s} value={s}>
-              {humanize(s)}
-            </option>
-          ))}
-        </select>
       </Field>
       <ErrorNote error={error} />
       <div className="decision-actions">

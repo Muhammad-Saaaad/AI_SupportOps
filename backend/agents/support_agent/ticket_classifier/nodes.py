@@ -17,14 +17,17 @@ from backend.agents.support_agent.states import (
     SupportState,
     TicketDecision,
 )
+from backend.app.modules.approvals.service import ApprovalService
 from backend.app.modules.tickets.schemas import TicketCreate, TicketUpdate
 from backend.app.modules.tickets.service import TicketService
-from backend.db.models import ApprovalRequest
 from backend.db.session import SessionLocal
 
 load_dotenv()
 
 model = ChatDeepSeek(model="deepseek-chat")
+
+# actor_id recorded on the ticket events this agent writes.
+AGENT_ACTOR = "support_agent"
 
 
 class AssignPriority(BaseModel):
@@ -591,8 +594,9 @@ async def create_ticket_node(state: SupportState) -> dict:
 
     Stores category, priority, requires_review, recommended_action and
     policy_refs. Status is `waiting_for_approval` when human action is
-    pending, otherwise `new`. Returns `ticket_id`. Raises ValueError if
-    classification or the recommended action is missing.
+    pending, otherwise `new`. Saved through TicketService.create, which
+    records a `ticket_created` event by `support_agent`. Returns `ticket_id`.
+    Raises ValueError if classification or the recommended action is missing.
     """
     if state.get("category") is None or state.get("priority") is None:
         raise ValueError(
@@ -633,17 +637,26 @@ async def create_ticket_node(state: SupportState) -> dict:
         policy_refs=state.get("policy_ref") or {},
     )
     async with SessionLocal() as db:
-        ticket = await TicketService(db).create(payload)
+        ticket = await TicketService(db).create(
+            payload,
+            actor_id=AGENT_ACTOR,
+            details={
+                "via": AGENT_ACTOR,
+                "review_reason": state.get("review_reason"),
+                "human_action_pending": human_action_pending,
+            },
+        )
     return {"ticket_id": ticket.ticket_id}
 
 
 async def queue_human_action_node(state: SupportState) -> dict:
     """Ticket-graph node `queue_human_action`: open an approval request.
 
-    When `human_action_pending`, inserts an ApprovalRequest (decision
-    "pending") whose reason combines the recommended action, the review
-    reason and the action result. These are the items on the admin
-    Approvals page. Returns `approval_request_id` (None if nothing was
+    When `human_action_pending`, opens an ApprovalRequest (decision
+    "pending") through ApprovalService, which also records an
+    `approval_requested` event. Its reason combines the recommended action,
+    the review reason and the action result. These are the items on the
+    admin Approvals page. Returns `approval_request_id` (None if nothing was
     queued).
     """
     if state.get("human_action_pending") is not True:
@@ -661,14 +674,15 @@ async def queue_human_action_node(state: SupportState) -> dict:
         state.get("review_reason") or "This action requires human review.",
         state.get("action_result") or "",
     ]
-    request = ApprovalRequest(
-        ticket_id=ticket_id,
-        reason="\n\n".join(part for part in reason_parts if part),
-    )
     async with SessionLocal() as db:
-        db.add(request)
-        await db.commit()
-        await db.refresh(request)
+        request = await ApprovalService(db).request(
+            ticket_id,
+            "\n\n".join(part for part in reason_parts if part),
+            requested_by=AGENT_ACTOR,
+            # create_ticket_node already set the ticket's status.
+            mark_ticket_pending=False,
+            details={"via": AGENT_ACTOR, "recommended_action": recommended_action},
+        )
     return {"approval_request_id": request.id}
 
 
@@ -676,8 +690,9 @@ async def update_ticket_node(state: SupportState) -> dict:
     """Ticket-graph node `update_ticket`: append a follow-up to an existing ticket.
 
     Re-checks that the matched ticket belongs to this customer, then
-    appends the new message and update summary. The ticket's status is
-    not changed. Returns `ticket_id`.
+    appends the new message and update summary through TicketService.update,
+    which records a `customer_followup` event. The ticket's status is not
+    changed. Returns `ticket_id`.
     """
     ticket_id = state.get("matched_ticket_id")
     if not ticket_id:
@@ -702,6 +717,9 @@ async def update_ticket_node(state: SupportState) -> dict:
         await service.update(
             ticket_id,
             TicketUpdate(message="\n\n".join(appended)),
+            actor_id=AGENT_ACTOR,
+            event_type="customer_followup",
+            details={"via": AGENT_ACTOR, "update_summary": summary or None},
         )
     return {"ticket_id": ticket_id}
 

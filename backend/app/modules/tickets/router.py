@@ -6,11 +6,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.db.models import ApprovalRequest, Draft, Order, TicketEvent, User
 from backend.db.session import get_db
 from backend.app.modules.auth.dependencies import get_current_user, require_admin
-from backend.app.modules.tickets.events import (
-    TicketEventResponse,
-    list_events,
-    record_event,
-)
+from backend.app.modules.tickets.events import TicketEventResponse, list_events
 from backend.app.modules.tickets.schemas import (
     TicketCreate,
     TicketResponse,
@@ -72,16 +68,9 @@ async def create_ticket(
                 "Order not found for this customer",
             )
 
-    ticket = await TicketService(db).create(ticket_payload)
-    await record_event(
-        db,
-        ticket.ticket_id,
-        user.email,
-        "ticket_created",
-        outcome=ticket.status,
-        details={"channel": ticket.channel, "via": "api"},
+    return await TicketService(db).create(
+        ticket_payload, actor_id=user.email, details={"via": "api"}
     )
-    return ticket
 
 
 @router.get("", response_model=list[TicketResponse])
@@ -128,17 +117,9 @@ async def update_ticket(
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    changes = payload.model_dump(exclude_unset=True)
-    ticket = await TicketService(db).update(ticket_id, payload)
-    await record_event(
-        db,
-        ticket_id,
-        admin.email,
-        "ticket_updated",
-        outcome=ticket.status,
-        details={"fields": sorted(changes)},
+    return await TicketService(db).update(
+        ticket_id, payload, actor_id=admin.email, details={"via": "api"}
     )
-    return ticket
 
 
 @router.delete("/{ticket_id}", status_code=status.HTTP_204_NO_CONTENT)

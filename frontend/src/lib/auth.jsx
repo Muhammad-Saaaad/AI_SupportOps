@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { api, setUnauthorizedHandler, tokenStore } from "./api.js";
+import { clearAgentConsole } from "./useAgentConsole.js";
 
 const AuthContext = createContext(null);
 
@@ -19,6 +20,7 @@ export function AuthProvider({ children }) {
   const [notice, setNotice] = useState(null);
 
   const logout = useCallback((message) => {
+    clearAgentConsole();
     tokenStore.clear();
     setUser(null);
     setCustomer(null);
@@ -60,6 +62,7 @@ export function AuthProvider({ children }) {
   const signIn = useCallback(
     async ({ email, password, staff }) => {
       const result = staff ? await api.adminLogin(email, password) : await api.login(email, password);
+      clearAgentConsole();
       tokenStore.set(result.access_token);
       setNotice(null);
       return loadSession();
@@ -70,6 +73,7 @@ export function AuthProvider({ children }) {
   const register = useCallback(
     async (payload) => {
       const result = await api.register(payload);
+      clearAgentConsole();
       tokenStore.set(result.access_token);
       return loadSession();
     },

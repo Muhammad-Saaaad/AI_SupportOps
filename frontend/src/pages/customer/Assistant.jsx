@@ -35,8 +35,8 @@ export function AgentReply({ result, ticketHref }) {
 export default function Assistant() {
   const { data: orders } = useAsync(() => api.orders(), []);
   const [messages, setMessages] = useState([]);
-  const [text, setText] = useState("");
   const location = useLocation();
+  const [text, setText] = useState(location.state?.message || "");
   const [orderId, setOrderId] = useState(location.state?.orderId || "");
   const [busy, setBusy] = useState(false);
   const endRef = useRef(null);

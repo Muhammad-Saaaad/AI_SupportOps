@@ -1,28 +1,23 @@
-from datetime import datetime, timezone
-
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
-from backend.db.models import ApprovalRequest, Ticket, User
+from backend.db.models import ApprovalRequest, User
 from backend.db.session import get_db
 from backend.app.modules.approvals.schemas import (
     ApprovalCreate,
     ApprovalResponse,
     ApprovalReview,
 )
+from backend.app.modules.approvals.service import ApprovalService
 from backend.app.modules.auth.dependencies import require_admin
-from backend.app.modules.tickets.events import record_event
 
 router = APIRouter(
     prefix="/approvals",
     tags=["Approvals"],
     dependencies=[Depends(require_admin)],
 )
-
-PENDING_TICKET_STATUS = "waiting_for_approval"
-
 
 async def load_approval(db: AsyncSession, approval_id: int) -> ApprovalRequest:
     result = await db.execute(
@@ -70,29 +65,12 @@ async def request_approval(
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    ticket = await db.get(Ticket, payload.ticket_id)
-    if ticket is None:
-        raise HTTPException(status.HTTP_404_NOT_FOUND, "Ticket not found")
-
-    approval = ApprovalRequest(
-        ticket_id=ticket.ticket_id,
+    approval = await ApprovalService(db).request(
+        payload.ticket_id,
+        payload.reason,
         requested_by=admin.email,
-        reason=payload.reason,
+        details={"via": "api"},
     )
-    db.add(approval)
-    ticket.requires_review = True
-    ticket.status = PENDING_TICKET_STATUS
-    await db.flush()
-    await record_event(
-        db,
-        ticket.ticket_id,
-        admin.email,
-        "approval_requested",
-        outcome="pending",
-        details={"approval_id": approval.id},
-        commit=False,
-    )
-    await db.commit()
     return await load_approval(db, approval.id)
 
 
@@ -103,37 +81,12 @@ async def review_approval(
     db: AsyncSession = Depends(get_db),
     admin: User = Depends(require_admin),
 ):
-    approval = await load_approval(db, approval_id)
-    if approval.decision != "pending":
-        raise HTTPException(
-            status.HTTP_409_CONFLICT,
-            f"This request was already {approval.decision}",
-        )
-
-    approval.decision = payload.decision
-    approval.reviewed_by = admin.email
-    approval.reviewed_at = datetime.now(timezone.utc)
-
-    ticket = approval.ticket
-    new_status = payload.ticket_status or payload.decision
-    if ticket is not None:
-        ticket.status = new_status
-
-    await record_event(
-        db,
-        approval.ticket_id,
-        admin.email,
-        "approval_reviewed",
-        outcome=payload.decision,
-        details={
-            "approval_id": approval.id,
-            "note": payload.note,
-            "ticket_status": new_status,
-            "recommended_action": ticket.recommended_action if ticket else None,
-        },
-        commit=False,
+    await ApprovalService(db).review(
+        approval_id,
+        payload.decision,
+        reviewed_by=admin.email,
+        note=payload.note,
     )
-    await db.commit()
     # Re-load so the embedded ticket reflects server-side timestamps.
     db.expire_all()
     return await load_approval(db, approval_id)

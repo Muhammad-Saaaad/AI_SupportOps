@@ -21,6 +21,20 @@ def parse_datetime(value: str | None) -> datetime | None:
     return datetime.fromisoformat(value.replace("Z", "+00:00"))
 
 
+def historical_ticket_labels(row: dict) -> dict:
+    """Map a labeled historical ticket row to the Ticket label columns.
+
+    Priority is capitalized (High/Medium/Low) to match what the agent stores.
+    """
+    priority = row.get("expected_priority")
+    return {
+        "category": row.get("expected_category"),
+        "priority": priority.capitalize() if priority else None,
+        "requires_review": bool(row.get("human_approval_required")),
+        "recommended_action": row.get("expected_next_action"),
+    }
+
+
 def read_jsonl(filename: str) -> list[dict]:
     path = DATA_DIRECTORY / filename
     return [
@@ -113,6 +127,7 @@ async def seed_database(db: AsyncSession) -> None:
                     message=row["message"],
                     status=row.get("status", "new"),
                     created_at=parse_datetime(row["created_at"]),
+                    **historical_ticket_labels(row),
                 )
             )
     await db.commit()

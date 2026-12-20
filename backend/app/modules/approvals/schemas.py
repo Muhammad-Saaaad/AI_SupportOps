@@ -30,5 +30,3 @@ class ApprovalCreate(BaseModel):
 class ApprovalReview(BaseModel):
     decision: Literal["approved", "rejected"]
     note: str | None = Field(default=None, max_length=5000)
-    # Status the ticket moves to. Defaults to "approved" / "rejected".
-    ticket_status: str | None = Field(default=None, max_length=32)

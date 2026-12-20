@@ -4,7 +4,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.db.models import User
 from backend.db.session import get_db
 from backend.app.modules.auth.dependencies import get_current_user, require_admin
-from backend.app.modules.orders.schemas import OrderCreate, OrderResponse, OrderUpdate
+from backend.app.modules.orders.schemas import OrderCheckoutRequest, OrderCreate, OrderResponse, OrderUpdate
 from backend.app.modules.orders.service import OrderService
 
 router = APIRouter(prefix="/orders", tags=["Orders"])
@@ -17,6 +17,17 @@ async def create_order(
     admin: User = Depends(require_admin),
 ):
     return await OrderService(db).create(payload)
+
+
+@router.post("/checkout", response_model=OrderResponse, status_code=status.HTTP_201_CREATED)
+async def checkout_order(
+    payload: OrderCheckoutRequest,
+    db: AsyncSession = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    if user.role != "customer" or not user.customer_id:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Sign in as a customer to place an order")
+    return await OrderService(db).checkout(user.customer_id, payload)
 
 
 @router.get("", response_model=list[OrderResponse])

@@ -9,6 +9,9 @@ import CustomerHome from "./pages/customer/CustomerHome.jsx";
 import Assistant from "./pages/customer/Assistant.jsx";
 import MyTickets from "./pages/customer/MyTickets.jsx";
 import MyOrders from "./pages/customer/MyOrders.jsx";
+import Products from "./pages/customer/Products.jsx";
+import Checkout from "./pages/customer/Checkout.jsx";
+import Profile from "./pages/customer/Profile.jsx";
 import AdminOverview from "./pages/admin/AdminOverview.jsx";
 import Approvals from "./pages/admin/Approvals.jsx";
 import AdminTickets from "./pages/admin/AdminTickets.jsx";
@@ -54,6 +57,9 @@ export default function App() {
       <Route element={<RequireRole role="customer" />}>
         <Route path="/portal" element={<CustomerLayout />}>
           <Route index element={<CustomerHome />} />
+          <Route path="products" element={<Products />} />
+          <Route path="products/:productId/checkout" element={<Checkout />} />
+          <Route path="profile" element={<Profile />} />
           <Route path="assistant" element={<Assistant />} />
           <Route path="tickets" element={<MyTickets />} />
           <Route path="tickets/:ticketId" element={<MyTickets />} />
