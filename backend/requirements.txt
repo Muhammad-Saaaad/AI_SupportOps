@@ -8,6 +8,7 @@ pydantic[email]
 email-validator
 python-jose[cryptography]
 bcrypt
+httpx
 
 # tests
 pytest

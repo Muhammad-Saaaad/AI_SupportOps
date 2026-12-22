@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
-import { Link, useNavigate, useParams, useSearchParams } from "react-router-dom";
-import { api } from "../../lib/api.js";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { api, loadAllRows } from "../../lib/api.js";
 import {
   CATEGORIES,
   CHANNELS,
@@ -10,7 +10,9 @@ import {
   formatDate,
   humanize,
 } from "../../lib/format.js";
+import { matchesSearch, useListControls } from "../../lib/listControls.js";
 import { useAsync } from "../../lib/useAsync.js";
+import { FilterSelect, Pagination } from "../../components/ListControls.jsx";
 import {
   Badge,
   ConfirmButton,
@@ -26,20 +28,18 @@ import {
 import { TicketContext } from "./TicketContext.jsx";
 
 const priorityRanks = new Map(PRIORITIES.map((priority, index) => [priority.toLowerCase(), index]));
+const FILTER_KEYS = ["q", "status", "priority", "category", "channel", "review", "date", "customer_id"];
+const PRIORITY_OPTIONS = [
+  ...PRIORITIES.map((label) => ({ value: label.toLowerCase(), label })),
+  { value: "unset", label: "No priority" },
+];
+const REVIEW_OPTIONS = [
+  { value: "required", label: "Needs review" },
+  { value: "not_required", label: "No review needed" },
+];
 
 function priorityRank(ticket) {
   return priorityRanks.get(ticket.priority?.trim().toLowerCase()) ?? PRIORITIES.length;
-}
-
-async function loadTickets(status, customerId) {
-  const tickets = [];
-  const limit = 500;
-  let page;
-  do {
-    page = await api.tickets({ status, customer_id: customerId, offset: tickets.length, limit });
-    tickets.push(...page);
-  } while (page.length === limit);
-  return tickets;
 }
 
 const EDIT_FIELDS = [
@@ -192,28 +192,31 @@ export default function AdminTickets() {
   const { ticketId } = useParams();
   const navigate = useNavigate();
   const toast = useToast();
-  const [params, setParams] = useSearchParams();
+  const { params, setFilter, clearFilters, paginate } = useListControls();
   const [creating, setCreating] = useState(false);
   const status = params.get("status") || "";
   const customerId = params.get("customer_id") || "";
-  const [search, setSearch] = useState("");
+  const search = params.get("q") || "";
   const priority = params.get("priority") || "";
+  const category = params.get("category") || "";
+  const channel = params.get("channel") || "";
+  const review = params.get("review") || "";
   const oldestFirst = params.get("date") === "oldest";
 
-  const { data, error, loading, reload } = useAsync(
-    () => loadTickets(status, customerId),
-    [status, customerId]
-  );
+  const { data, error, loading, reload } = useAsync(() => loadAllRows(api.tickets), []);
 
   const tickets = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const customer = customerId.trim().toLowerCase();
     const matches = (data || []).filter(
       (t) =>
-        (!priority || t.priority?.trim().toLowerCase() === priority) &&
-        (!q ||
-          [t.ticket_id, t.subject, t.message, t.customer_id, t.order_id]
-            .filter(Boolean)
-            .some((v) => v.toLowerCase().includes(q)))
+        (!status || t.status === status) &&
+        (!customer || t.customer_id?.toLowerCase() === customer) &&
+        (!priority || (t.priority?.trim().toLowerCase() || "unset") === priority) &&
+        (!category || t.category === category) &&
+        (!channel || t.channel === channel) &&
+        (!review || Boolean(t.requires_review) === (review === "required")) &&
+        matchesSearch(q, t.ticket_id, t.subject, t.message, t.customer_id, t.order_id)
     );
     return matches.sort((a, b) => {
       const rank = priorityRank(a) - priorityRank(b);
@@ -221,18 +224,17 @@ export default function AdminTickets() {
       const opened = Date.parse(a.created_at) - Date.parse(b.created_at);
       return oldestFirst ? opened : -opened;
     });
-  }, [data, search, priority, oldestFirst]);
+  }, [data, search, status, customerId, priority, category, channel, review, oldestFirst]);
+  const pagination = paginate(tickets, tickets.findIndex((ticket) => ticket.ticket_id === ticketId));
+  const listLocation = { pathname: "/admin/tickets", search: params.toString() };
 
-  const setParam = (key, value) => {
-    const next = new URLSearchParams(params);
-    if (value) next.set(key, value);
-    else next.delete(key);
-    setParams(next);
-  };
+  function openTicket(id) {
+    navigate({ ...listLocation, pathname: `/admin/tickets/${id}` });
+  }
 
   return (
     <div className="stack-lg">
-      <PageHead title="Tickets" lede={data ? `${tickets.length} of ${data.length} shown` : null}>
+      <PageHead title="Tickets">
         <button className="btn btn-primary" onClick={() => setCreating(true)}>
           New ticket
         </button>
@@ -244,45 +246,31 @@ export default function AdminTickets() {
             type="search"
             placeholder="ID, subject, customer, order"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => setFilter("q", e.target.value)}
           />
         </Field>
-        <Field label="Status">
-          <select value={status} onChange={(e) => setParam("status", e.target.value)}>
-            <option value="">Any</option>
-            {TICKET_STATUSES.map((s) => (
-              <option key={s} value={s}>
-                {humanize(s)}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Priority">
-          <select value={priority} onChange={(e) => setParam("priority", e.target.value)}>
-            <option value="">All priorities</option>
-            {PRIORITIES.map((p) => (
-              <option key={p} value={p.toLowerCase()}>
-                {p}
-              </option>
-            ))}
-          </select>
-        </Field>
-        <Field label="Date opened">
-          <select
-            value={oldestFirst ? "oldest" : ""}
-            onChange={(e) => setParam("date", e.target.value)}
-          >
-            <option value="">Newest first</option>
-            <option value="oldest">Oldest first</option>
-          </select>
-        </Field>
+        <FilterSelect label="Status" value={status} onChange={(value) => setFilter("status", value)}
+          all="All statuses" options={TICKET_STATUSES} />
+        <FilterSelect label="Priority" value={priority} onChange={(value) => setFilter("priority", value)}
+          all="All priorities" options={PRIORITY_OPTIONS} />
+        <FilterSelect label="Category" value={category} onChange={(value) => setFilter("category", value)}
+          all="All categories" options={CATEGORIES} />
+        <FilterSelect label="Channel" value={channel} onChange={(value) => setFilter("channel", value)}
+          all="All channels" options={CHANNELS} />
+        <FilterSelect label="Human review" value={review} onChange={(value) => setFilter("review", value)}
+          all="Any review status" options={REVIEW_OPTIONS} />
+        <FilterSelect label="Date opened" value={oldestFirst ? "oldest" : ""} onChange={(value) => setFilter("date", value)}
+          all="Newest first" options={[{ value: "oldest", label: "Oldest first" }]} />
         <Field label="Customer ID">
           <input
             value={customerId}
             placeholder="C0001"
-            onChange={(e) => setParam("customer_id", e.target.value.trim())}
+            onChange={(e) => setFilter("customer_id", e.target.value)}
           />
         </Field>
+        {FILTER_KEYS.some((key) => params.get(key)) && (
+          <button type="button" className="btn btn-quiet" onClick={() => clearFilters(FILTER_KEYS)}>Clear filters</button>
+        )}
       </div>
 
       <ErrorNote error={error} onRetry={reload} />
@@ -304,12 +292,12 @@ export default function AdminTickets() {
               </tr>
             </thead>
             <tbody>
-              {tickets.map((t) => (
+              {pagination.rows.map((t) => (
                 <tr
                   key={t.ticket_id}
                   tabIndex={0}
-                  onClick={() => navigate(`/admin/tickets/${t.ticket_id}?${params}`)}
-                  onKeyDown={(e) => e.key === "Enter" && navigate(`/admin/tickets/${t.ticket_id}?${params}`)}
+                  onClick={() => openTicket(t.ticket_id)}
+                  onKeyDown={(e) => e.key === "Enter" && openTicket(t.ticket_id)}
                 >
                   <td className="nowrap">{t.ticket_id}</td>
                   <td className="clip">{t.subject}</td>
@@ -326,12 +314,13 @@ export default function AdminTickets() {
           </table>
         </div>
       )}
+      {pagination.total > 0 && <Pagination label="Tickets" pagination={pagination} />}
 
       {ticketId && (
         <TicketModal
           key={ticketId}
           ticketId={ticketId}
-          onClose={() => navigate(`/admin/tickets?${params}`)}
+          onClose={() => navigate(listLocation)}
           onChanged={reload}
         />
       )}

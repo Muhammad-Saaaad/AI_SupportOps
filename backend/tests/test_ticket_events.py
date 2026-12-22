@@ -4,8 +4,10 @@ The agent nodes are called directly with SessionLocal pointed at in-memory
 SQLite, so no LLM is involved.
 """
 
+import base64
 from datetime import datetime, timezone
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 from sqlalchemy import select
@@ -92,12 +94,137 @@ async def test_approval_service_marks_ticket_and_records_event(Session):
 @pytest.fixture
 def agent_nodes(Session, monkeypatch):
     monkeypatch.setenv("DEEPSEEK_API_KEY", "stub-deepseek-key")
+    monkeypatch.setenv("PERPLEXITY_API_KEY", "stub-perplexity-key")
+    qdrant = pytest.importorskip("qdrant_client")
+    httpx = pytest.importorskip("httpx")
+    qdrant_init = qdrant.QdrantClient.__init__
+    encoded_vector = base64.b64encode(bytes([1]) * 1024).decode("ascii")
+
+    def init_local_qdrant(client, **kwargs):
+        qdrant_init(client, location=":memory:")
+        client.create_collection(
+            "cartnest_knowledge_base",
+            vectors_config=qdrant.models.VectorParams(size=1024, distance=qdrant.models.Distance.COSINE),
+        )
+
+    def embed_locally(client, url, *, json, **kwargs):
+        data = [{"index": index, "embedding": encoded_vector} for index, _ in enumerate(json["input"])]
+        return httpx.Response(200, json={"data": data}, request=httpx.Request("POST", url))
+
+    monkeypatch.setattr(qdrant.QdrantClient, "__init__", init_local_qdrant)
+    monkeypatch.setattr(httpx.Client, "post", embed_locally)
     nodes = pytest.importorskip(
         "backend.agents.support_agent.ticket_classifier.nodes",
         reason="agent dependencies are not installed",
     )
     monkeypatch.setattr(nodes, "SessionLocal", Session)
     return nodes
+
+
+@pytest.mark.parametrize(
+    ("message", "provided_id", "expected_id"),
+    [
+        ("The USB hub in order CN-00044 arrived damaged.", None, "CN-00044"),
+        ("Order (cn-00044) arrived damaged. Please check CN-00044.", None, "CN-00044"),
+        ("Is this about CN-00044 or CN-00045?", "CN-00001", "CN-00001"),
+    ],
+)
+async def test_extract_order_id_skips_prompt_and_model_when_clear(
+    agent_nodes, monkeypatch, message, provided_id, expected_id
+):
+    from backend.agents.support_agent.main_agent import nodes
+
+    prompt = Mock(side_effect=AssertionError("Unexpected prompt load"))
+    model = Mock()
+    model.with_structured_output.side_effect = AssertionError("Unexpected model call")
+    monkeypatch.setattr(nodes, "format_prompt_messages", prompt)
+    monkeypatch.setattr(nodes, "model", model)
+
+    state = nodes.InputState(
+        customer_id="C0001", message=message, subject=None, order_id=provided_id
+    )
+    assert nodes.parse_ids(state)["order_id"] == expected_id
+    prompt.assert_not_called()
+    model.with_structured_output.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "I have a question about CN-00044 and CN-00045.",
+        "Can you check my order?",
+        "Can you check product SKU XCN-00044?",
+    ],
+)
+async def test_extract_order_id_falls_back_without_a_unique_match(agent_nodes, monkeypatch, message):
+    from backend.agents.support_agent.main_agent import nodes
+
+    prompt_messages = [object()]
+    prompt = Mock(return_value=prompt_messages)
+    model = Mock()
+    model.with_structured_output.return_value.invoke.return_value = nodes.ParseOrderId(order_id=None)
+    monkeypatch.setattr(nodes, "format_prompt_messages", prompt)
+    monkeypatch.setattr(nodes, "model", model)
+
+    state = nodes.InputState(customer_id="C0001", message=message, subject=None)
+    assert nodes.parse_ids(state)["order_id"] is None
+    assert prompt.call_args.args == ("order_id_extraction", {"message": message})
+    model.with_structured_output.assert_called_once_with(nodes.ParseOrderId)
+    model.with_structured_output.return_value.invoke.assert_called_once_with(prompt_messages)
+
+
+async def test_policy_retrieval_traces_each_stage(agent_nodes):
+    from langchain_core.tracers.langchain import LangChainTracer
+    from langgraph.graph import END, START, StateGraph
+    from langsmith import Client, tracing_context
+    from qdrant_client.models import PointStruct
+
+    from backend.agents.support_agent.main_agent import nodes
+    from backend.agents.support_agent.states import SupportState
+
+    store = nodes.loaded_vector_store
+    store.client.upsert(
+        store.collection_name,
+        [
+            PointStruct(
+                id=1,
+                vector=[1.0] * 1024,
+                payload={"page_content": "Return policy text.", "metadata": {"document_id": "P-03"}},
+            )
+        ],
+    )
+
+    builder = StateGraph(SupportState)
+    builder.add_node("policy_rag", nodes.policy_rag)
+    builder.add_edge(START, "policy_rag")
+    builder.add_edge("policy_rag", END)
+    graph = builder.compile()
+
+    client = Mock(spec=Client)
+    tracer = LangChainTracer(project_name="test-policy-retrieval", client=client)
+    with tracing_context(enabled=True, client=client, project_name="test-policy-retrieval"):
+        result = await graph.ainvoke(
+            {"message": "Can I return this?", "subject": "Return"},
+            config={"callbacks": [tracer]},
+        )
+
+    assert result["policy_ref"] == {"P-03": "Return policy text."}
+    assert result["policy_context"] == "Content: Return policy text.\n----------------------\n"
+    runs = {call.kwargs["name"]: call.kwargs for call in client.create_run.call_args_list}
+    parent = runs["Policy retrieval"]
+    assert parent["parent_run_id"] == runs["policy_rag"]["id"]
+    children = [run for run in runs.values() if run.get("parent_run_id") == parent["id"]]
+    assert [run["name"] for run in children] == [
+        "Build policy search query",
+        "Perplexity query embedding",
+        "Qdrant vector search",
+        "Build policy context",
+    ]
+    updates = {call.kwargs["run_id"]: call.kwargs for call in client.update_run.call_args_list}
+    for run in [parent, *children]:
+        assert not run["inputs"]
+        assert updates[run["id"]]["end_time"] is not None
+        assert not updates[run["id"]]["outputs"]
 
 
 async def test_agent_nodes_write_through_services(Session, agent_nodes):

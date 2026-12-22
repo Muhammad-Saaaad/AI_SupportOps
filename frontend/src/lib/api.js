@@ -64,6 +64,19 @@ export async function request(path, { method = "GET", body, query } = {}) {
   return data;
 }
 
+// The existing list APIs return arrays without a total. Read every batch so
+// client-side search and pagination include records beyond the first response.
+export async function loadAllRows(load, query) {
+  const rows = [];
+  const limit = 500;
+  let batch;
+  do {
+    batch = await load({ ...query, offset: rows.length, limit });
+    rows.push(...batch);
+  } while (batch.length === limit);
+  return rows;
+}
+
 export const api = {
   // auth
   login: (email, password) => request("/auth/login", { method: "POST", body: { email, password } }),
@@ -73,13 +86,13 @@ export const api = {
   me: () => request("/auth/me"),
 
   // catalog / customers / orders
-  products: () => request("/products", { query: { limit: 500 } }),
+  products: (query) => request("/products", { query: { limit: 500, ...query } }),
   product: (id) => request(`/products/${encodeURIComponent(id)}`),
   createProduct: (body) => request("/products", { method: "POST", body }),
   updateProduct: (id, body) => request(`/products/${id}`, { method: "PATCH", body }),
   deleteProduct: (id) => request(`/products/${id}`, { method: "DELETE" }),
 
-  customers: () => request("/customers", { query: { limit: 500 } }),
+  customers: (query) => request("/customers", { query: { limit: 500, ...query } }),
   customer: (id) => request(`/customers/${id}`),
   createCustomer: (body) => request("/customers", { method: "POST", body }),
   updateCustomer: (id, body) => request(`/customers/${id}`, { method: "PATCH", body }),

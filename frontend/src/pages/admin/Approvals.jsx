@@ -1,8 +1,10 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { api } from "../../lib/api.js";
-import { formatDate, humanize, timeAgo } from "../../lib/format.js";
+import { api, loadAllRows } from "../../lib/api.js";
+import { CATEGORIES, PRIORITIES, formatDate, humanize, timeAgo } from "../../lib/format.js";
+import { matchesSearch, useListControls } from "../../lib/listControls.js";
 import { useAsync } from "../../lib/useAsync.js";
+import { FilterSelect, Pagination } from "../../components/ListControls.jsx";
 import { Badge, Empty, ErrorNote, Field, Loading, PageHead, useToast } from "../../components/ui.jsx";
 import { TicketContext } from "./TicketContext.jsx";
 
@@ -10,10 +12,15 @@ const FILTERS = [
   ["pending", "Waiting"],
   ["approved", "Approved"],
   ["rejected", "Rejected"],
-  ["", "All"],
+  ["all", "All"],
 ];
 
 const PRIORITY_RANK = { high: 0, medium: 1, low: 2 };
+const FILTER_KEYS = ["q", "priority", "category", "type"];
+const REQUEST_TYPES = [
+  { value: "draft", label: "Reply draft" },
+  { value: "action", label: "Action approval" },
+];
 
 function DecisionBar({ approval, onDone }) {
   const toast = useToast();
@@ -98,33 +105,58 @@ function DecisionBar({ approval, onDone }) {
 export default function Approvals() {
   const { approvalId } = useParams();
   const navigate = useNavigate();
-  const [filter, setFilter] = useState("pending");
+  const { params, setFilter, clearFilters, paginate } = useListControls();
   const [refreshKey, setRefreshKey] = useState(0);
-  const { data, error, loading, reload } = useAsync(
-    () => api.approvals({ decision: filter || undefined }),
-    [filter]
-  );
+  const { data, error, loading, reload } = useAsync(() => loadAllRows(api.approvals), []);
+  const opened = approvalId ? data?.find((approval) => String(approval.id) === approvalId) : null;
+  const decision = params.get("decision") || opened?.decision || "pending";
+  const filter = FILTERS.some(([value]) => value === decision) ? decision : "pending";
+  const search = params.get("q") || "";
+  const query = search.trim().toLowerCase();
+  const priority = params.get("priority") || "";
+  const category = params.get("category") || "";
+  const type = params.get("type") || "";
+  const hasFilters = FILTER_KEYS.some((key) => params.get(key));
 
-  const list = [...(data || [])].sort((a, b) => {
-    if (filter !== "pending") return 0;
-    const pa = PRIORITY_RANK[a.ticket?.priority?.toLowerCase()] ?? 3;
-    const pb = PRIORITY_RANK[b.ticket?.priority?.toLowerCase()] ?? 3;
-    return pa - pb || new Date(a.created_at) - new Date(b.created_at);
-  });
-  const selected = list.find((a) => String(a.id) === approvalId) || (approvalId ? null : list[0]);
+  function filterList(approvals) {
+    return approvals.filter((approval) =>
+      (filter === "all" || approval.decision === filter) &&
+      (!priority || approval.ticket?.priority?.toLowerCase() === priority) &&
+      (!category || approval.ticket?.category === category) &&
+      (!type || Boolean(approval.draft) === (type === "draft")) &&
+      matchesSearch(query, approval.id, approval.ticket_id, approval.ticket?.subject,
+        approval.ticket?.customer_id, approval.reason, approval.requested_by)
+    ).sort((a, b) => {
+      if (filter !== "pending") return 0;
+      const pa = PRIORITY_RANK[a.ticket?.priority?.toLowerCase()] ?? 3;
+      const pb = PRIORITY_RANK[b.ticket?.priority?.toLowerCase()] ?? 3;
+      return pa - pb || Date.parse(a.created_at) - Date.parse(b.created_at) || a.id - b.id;
+    });
+  }
+
+  const list = filterList(data || []);
+  const pagination = paginate(list, list.findIndex((approval) => approval.id === opened?.id));
+  const selected = approvalId ? opened : pagination.rows[0];
 
   async function afterDecision(nextApprovalId) {
     const fresh = await reload();
     setRefreshKey((k) => k + 1);
+    const next = new URLSearchParams(params);
+    next.set("decision", filter);
     if (nextApprovalId) {
-      setFilter("pending");
-      navigate(`/admin/approvals/${nextApprovalId}`, { replace: true });
+      next.delete("page");
+      next.set("decision", "pending");
+      navigate({ pathname: `/admin/approvals/${nextApprovalId}`, search: next.toString() }, { replace: true });
       return;
     }
-    const next = (fresh || []).find((a) => a.decision === "pending" && a.id !== selected?.id);
-    navigate(next && filter === "pending" ? `/admin/approvals/${next.id}` : "/admin/approvals", {
-      replace: true,
-    });
+    const following = filter === "pending"
+      ? filterList(fresh || []).find((approval) => approval.id !== selected?.id)
+      : null;
+    if (following) next.delete("page");
+    navigate({
+      pathname: following ? `/admin/approvals/${following.id}` : "/admin/approvals",
+      search: next.toString(),
+    }, { replace: true });
   }
 
   return (
@@ -141,8 +173,10 @@ export default function Approvals() {
               aria-selected={filter === value}
               className={filter === value ? "is-on" : ""}
               onClick={() => {
-                setFilter(value);
-                navigate("/admin/approvals");
+                const next = new URLSearchParams(params);
+                next.set("decision", value);
+                next.delete("page");
+                navigate({ pathname: "/admin/approvals", search: next.toString() });
               }}
             >
               {label}
@@ -151,40 +185,61 @@ export default function Approvals() {
         </div>
       </PageHead>
 
+      <div className="filters ticket-filters">
+        <Field label="Search approvals">
+          <input type="search" value={search} placeholder="Approval number, ticket, or customer"
+            onChange={(event) => setFilter("q", event.target.value)} />
+        </Field>
+        <FilterSelect label="Priority" value={priority} onChange={(value) => setFilter("priority", value)}
+          all="All priorities" options={PRIORITIES.map((label) => ({ value: label.toLowerCase(), label }))} />
+        <FilterSelect label="Category" value={category} onChange={(value) => setFilter("category", value)}
+          all="All categories" options={CATEGORIES} />
+        <FilterSelect label="Request type" value={type} onChange={(value) => setFilter("type", value)}
+          all="All request types" options={REQUEST_TYPES} />
+        {hasFilters && (
+          <button type="button" className="btn btn-quiet" onClick={() => clearFilters(FILTER_KEYS)}>Clear filters</button>
+        )}
+      </div>
       <ErrorNote error={error} onRetry={reload} />
       {loading && !data && <Loading />}
 
-      {data && list.length === 0 && (
-        <Empty title={filter === "pending" ? "Nothing waiting for you" : "No approvals here"}>
-          {filter === "pending"
+      {data && list.length === 0 && !selected && (
+        <Empty title={hasFilters ? "No matching approvals"
+          : filter === "pending" ? "Nothing waiting for you" : "No approvals here"}>
+          {filter === "pending" && !hasFilters
             ? "When the assistant proposes something that needs sign-off, it appears here."
             : "Try another filter."}
         </Empty>
       )}
 
-      {list.length > 0 && (
+      {(list.length > 0 || selected) && (
         <div className="split split-wide">
-          <ul className="list-pane" aria-label="Approval requests">
-            {list.map((a) => (
-              <li key={a.id}>
-                <Link
-                  to={`/admin/approvals/${a.id}`}
-                  className={`list-item ${selected?.id === a.id ? "is-active" : ""}`}
-                >
-                  <span className="list-title">{a.ticket?.subject || a.ticket_id}</span>
-                  <span className="list-sub">
-                    {a.ticket?.priority && <Badge value={a.ticket.priority} />}
-                    <span className="muted small">
-                      {humanize(a.ticket?.recommended_action)}
-                    </span>
-                  </span>
-                  <span className="muted small">
-                    {a.ticket_id} · {timeAgo(a.created_at)}
-                  </span>
-                </Link>
-              </li>
-            ))}
-          </ul>
+          {pagination.total === 0 ? <Empty title="No matching approvals" /> : (
+            <div className="stack-sm">
+              <ul className="list-pane" aria-label="Approval requests" key={pagination.page}>
+                {pagination.rows.map((a) => (
+                  <li key={a.id}>
+                    <Link
+                      to={{ pathname: `/admin/approvals/${a.id}`, search: params.toString() }}
+                      className={`list-item ${selected?.id === a.id ? "is-active" : ""}`}
+                    >
+                      <span className="list-title">{a.ticket?.subject || a.ticket_id}</span>
+                      <span className="list-sub">
+                        {a.ticket?.priority && <Badge value={a.ticket.priority} />}
+                        <span className="muted small">
+                          {humanize(a.ticket?.recommended_action)}
+                        </span>
+                      </span>
+                      <span className="muted small">
+                        {a.ticket_id} · {timeAgo(a.created_at)}
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+              <Pagination label="Approvals" pagination={pagination} />
+            </div>
+          )}
 
           <section className="detail-pane">
             {!selected ? (

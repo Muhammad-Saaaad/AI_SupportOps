@@ -27,15 +27,27 @@ def test_first_reply_migration_preserves_existing_tickets(tmp_path, monkeypatch,
 
         command.upgrade(config, "head")
         command.upgrade(config, "head")
-        with engine.connect() as db:
+        with engine.begin() as db:
             assert db.execute(text("SELECT ticket_id, first_reply_route FROM tickets")).one() == (
                 "T-OLD", existing_route
             )
-            assert db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "20261220_01"
+            assert db.execute(text("SELECT version_num FROM alembic_version")).scalar_one() == "20261220_02"
+            db.execute(text("INSERT INTO tickets (ticket_id) VALUES ('T-NEW')"))
+            assert db.execute(text(
+                "SELECT first_reply_route FROM tickets WHERE ticket_id = 'T-NEW'"
+            )).scalar_one() is None
+
+        command.downgrade(config, "20261220_01")
+        with engine.connect() as db:
+            assert db.execute(text(
+                "SELECT first_reply_route FROM tickets WHERE ticket_id = 'T-OLD'"
+            )).scalar_one() == existing_route
 
         command.downgrade(config, "base")
         with engine.connect() as db:
             assert [column["name"] for column in inspect(db).get_columns("tickets")] == ["ticket_id"]
-            assert db.execute(text("SELECT ticket_id FROM tickets")).scalar_one() == "T-OLD"
+            assert db.execute(text("SELECT ticket_id FROM tickets ORDER BY ticket_id")).scalars().all() == [
+                "T-NEW", "T-OLD"
+            ]
     finally:
         engine.dispose()

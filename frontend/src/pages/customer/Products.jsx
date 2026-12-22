@@ -1,34 +1,41 @@
 import { Search } from "lucide-react";
-import { useSearchParams } from "react-router-dom";
+import { FilterSelect, Pagination } from "../../components/ListControls.jsx";
 import { ErrorNote, Empty, Field, Loading, PageHead } from "../../components/ui.jsx";
-import { api } from "../../lib/api.js";
-import { humanize } from "../../lib/format.js";
+import { api, loadAllRows } from "../../lib/api.js";
+import {
+  AVAILABILITY_OPTIONS, WARRANTY_OPTIONS, matchesSearch, productAvailability, productWarranty, uniqueValues,
+  useListControls,
+} from "../../lib/listControls.js";
 import { useAsync } from "../../lib/useAsync.js";
 import ProductCard from "./ProductCard.jsx";
 
+const FILTER_KEYS = ["q", "category", "availability", "warranty", "sort"];
+const SORTS = [
+  { value: "price-asc", label: "Price, low to high" },
+  { value: "price-desc", label: "Price, high to low" },
+  { value: "name", label: "Name, A to Z" },
+];
+
 export default function Products() {
-  const { data: products, error, loading, reload } = useAsync(api.products, []);
-  const [params, setParams] = useSearchParams();
+  const { data: products, error, loading, reload } = useAsync(() => loadAllRows(api.products), []);
+  const { params, setFilter, clearFilters, paginate } = useListControls(12);
   const query = params.get("q") || "";
   const category = params.get("category") || "";
+  const availability = params.get("availability") || "";
+  const warranty = params.get("warranty") || "";
   const sort = params.get("sort") || "";
-  const categories = [...new Set((products || []).map((product) => product.category))].sort();
+  const categories = uniqueValues(products || [], "category");
   const search = query.trim().toLowerCase();
   const visible = (products || []).filter((product) =>
     (!category || product.category === category) &&
-    [product.name, product.category, product.product_id].some((value) => value.toLowerCase().includes(search))
+    (!availability || productAvailability(product) === availability) &&
+    (!warranty || productWarranty(product) === warranty) &&
+    matchesSearch(search, product.name, product.category, product.product_id)
   );
   if (sort === "price-asc") visible.sort((a, b) => a.price_pkr - b.price_pkr);
   if (sort === "price-desc") visible.sort((a, b) => b.price_pkr - a.price_pkr);
-
-  function setFilter(key, value) {
-    setParams((current) => {
-      const next = new URLSearchParams(current);
-      if (value) next.set(key, value);
-      else next.delete(key);
-      return next;
-    }, { replace: true });
-  }
+  if (sort === "name") visible.sort((a, b) => a.name.localeCompare(b.name));
+  const pagination = paginate(visible);
 
   return (
     <div className="store-stack">
@@ -41,38 +48,31 @@ export default function Products() {
               onChange={(event) => setFilter("q", event.target.value)} />
           </span>
         </Field>
-        <Field label="Category">
-          <select value={category} onChange={(event) => setFilter("category", event.target.value)}>
-            <option value="">All categories</option>
-            {categories.map((value) => <option key={value} value={value}>{humanize(value)}</option>)}
-          </select>
-        </Field>
-        <Field label="Sort by">
-          <select value={sort} onChange={(event) => setFilter("sort", event.target.value)}>
-            <option value="">Catalog order</option>
-            <option value="price-asc">Price, low to high</option>
-            <option value="price-desc">Price, high to low</option>
-          </select>
-        </Field>
+        <FilterSelect label="Category" value={category} onChange={(value) => setFilter("category", value)}
+          all="All categories" options={categories} />
+        <FilterSelect label="Availability" value={availability} onChange={(value) => setFilter("availability", value)}
+          all="Any availability" options={AVAILABILITY_OPTIONS} />
+        <FilterSelect label="Warranty" value={warranty} onChange={(value) => setFilter("warranty", value)}
+          all="Any warranty" options={WARRANTY_OPTIONS} />
+        <FilterSelect label="Sort by" value={sort} onChange={(value) => setFilter("sort", value)}
+          all="Catalog order" options={SORTS} />
+        {FILTER_KEYS.some((key) => params.get(key)) && (
+          <button type="button" className="btn btn-quiet" onClick={() => clearFilters(FILTER_KEYS)}>Clear filters</button>
+        )}
       </div>
       <ErrorNote error={error} onRetry={reload} />
       {loading && !products && <Loading label="Loading products" />}
       {products && !visible.length && (
         <div className="panel">
-          <Empty title={products.length ? "No matching products" : "No products available"}
-            action={products.length > 0 && (
-              <button className="btn btn-quiet" onClick={() => setParams({}, { replace: true })}>Clear filters</button>
-            )} />
+          <Empty title={products.length ? "No matching products" : "No products available"} />
         </div>
       )}
       {visible.length > 0 && (
         <section className="stack-sm" aria-label="Catalog results">
-          <p className="muted small" aria-live="polite">
-            {visible.length} {visible.length === 1 ? "product" : "products"}
-          </p>
           <div className="product-grid">
-            {visible.map((product) => <ProductCard key={product.product_id} product={product} />)}
+            {pagination.rows.map((product) => <ProductCard key={product.product_id} product={product} />)}
           </div>
+          <Pagination label="Products" pagination={pagination} />
         </section>
       )}
     </div>

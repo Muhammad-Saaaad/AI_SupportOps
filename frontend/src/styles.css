@@ -596,6 +596,7 @@ textarea:focus {
   display: flex;
   gap: 0.9rem;
   flex-wrap: wrap;
+  align-items: end;
 }
 .filters .field {
   width: 200px;
@@ -608,6 +609,38 @@ textarea:focus {
 }
 .ticket-filters .field:first-child {
   flex: 2 1 240px;
+}
+
+.pagination {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.7rem 1rem;
+  padding: 0.7rem 0.85rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+.pagination-meta, .pagination-size, .pagination-pages {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+}
+.pagination-meta {
+  gap: 0.5rem 1rem;
+  font-variant-numeric: tabular-nums;
+}
+.pagination-size select {
+  width: auto;
+  padding: 0.35rem 0.45rem;
+}
+.pagination-pages .btn {
+  min-width: 2rem;
+  min-height: 2rem;
+  padding: 0.3rem;
+  font-variant-numeric: tabular-nums;
 }
 
 .segmented {

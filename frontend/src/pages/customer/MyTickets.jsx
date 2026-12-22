@@ -1,12 +1,15 @@
 import { useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
-import { api } from "../../lib/api.js";
-import { SUBJECT_FIELD, formatDate, humanize, timeAgo } from "../../lib/format.js";
+import { api, loadAllRows } from "../../lib/api.js";
+import { CATEGORIES, SUBJECT_FIELD, TICKET_STATUSES, formatDate, humanize, timeAgo } from "../../lib/format.js";
+import { matchesSearch, useListControls } from "../../lib/listControls.js";
 import { useAsync } from "../../lib/useAsync.js";
+import { FilterSelect, Pagination } from "../../components/ListControls.jsx";
 import {
   Badge,
   Empty,
   ErrorNote,
+  Field,
   KeyValues,
   Loading,
   Modal,
@@ -14,6 +17,8 @@ import {
   ResourceForm,
   useToast,
 } from "../../components/ui.jsx";
+
+const FILTER_KEYS = ["q", "status", "category"];
 
 const STATUS_COPY = {
   new: "We've received it and will look at it soon.",
@@ -50,12 +55,23 @@ export default function MyTickets() {
   const navigate = useNavigate();
   const toast = useToast();
   const [creating, setCreating] = useState(false);
+  const { params, setFilter, clearFilters, paginate } = useListControls();
   const { data, error, loading, reload } = useAsync(
-    () => Promise.all([api.tickets(), api.orders()]),
+    () => Promise.all([loadAllRows(api.tickets), loadAllRows(api.orders)]),
     []
   );
   const [tickets, orders] = data || [[], []];
   const selected = tickets.find((t) => t.ticket_id === ticketId);
+  const search = params.get("q") || "";
+  const status = params.get("status") || "";
+  const category = params.get("category") || "";
+  const query = search.trim().toLowerCase();
+  const visible = tickets.filter((ticket) =>
+    (!status || ticket.status === status) &&
+    (!category || ticket.category === category) &&
+    matchesSearch(query, ticket.ticket_id, ticket.subject, ticket.message, ticket.order_id)
+  );
+  const pagination = paginate(visible, visible.findIndex((ticket) => ticket.ticket_id === ticketId));
 
   return (
     <div className="stack-lg">
@@ -81,23 +97,44 @@ export default function MyTickets() {
       )}
 
       {tickets.length > 0 && (
+        <div className="filters ticket-filters">
+          <Field label="Search requests">
+            <input type="search" value={search} placeholder="Request ID, subject, or order number"
+              onChange={(event) => setFilter("q", event.target.value)} />
+          </Field>
+          <FilterSelect label="Status" value={status} onChange={(value) => setFilter("status", value)}
+            all="All statuses" options={TICKET_STATUSES} />
+          <FilterSelect label="Topic" value={category} onChange={(value) => setFilter("category", value)}
+            all="All topics" options={CATEGORIES} />
+          {FILTER_KEYS.some((key) => params.get(key)) && (
+            <button type="button" className="btn btn-quiet" onClick={() => clearFilters(FILTER_KEYS)}>Clear filters</button>
+          )}
+        </div>
+      )}
+
+      {tickets.length > 0 && (
         <div className="split">
-          <ul className="list-pane" aria-label="Requests">
-            {tickets.map((t) => (
-              <li key={t.ticket_id}>
-                <Link
-                  to={`/portal/tickets/${t.ticket_id}`}
-                  className={`list-item ${t.ticket_id === ticketId ? "is-active" : ""}`}
-                >
-                  <span className="list-title">{t.subject}</span>
-                  <span className="list-sub">
-                    <Badge value={t.status} />
-                    <span className="muted small">{timeAgo(t.created_at)}</span>
-                  </span>
-                </Link>
-              </li>
-            ))}
-          </ul>
+          {pagination.total === 0 ? <Empty title="No matching requests" /> : (
+            <div className="stack-sm">
+              <ul className="list-pane" aria-label="Requests" key={pagination.page}>
+                {pagination.rows.map((t) => (
+                  <li key={t.ticket_id}>
+                    <Link
+                      to={{ pathname: `/portal/tickets/${t.ticket_id}`, search: params.toString() }}
+                      className={`list-item ${t.ticket_id === ticketId ? "is-active" : ""}`}
+                    >
+                      <span className="list-title">{t.subject}</span>
+                      <span className="list-sub">
+                        <Badge value={t.status} />
+                        <span className="muted small">{timeAgo(t.created_at)}</span>
+                      </span>
+                    </Link>
+                  </li>
+                ))}
+              </ul>
+              <Pagination label="Requests" pagination={pagination} />
+            </div>
+          )}
           <section className="detail-pane">
             {selected ? (
               <article className="stack">
@@ -154,7 +191,7 @@ export default function MyTickets() {
               setCreating(false);
               toast(`Request ${ticket.ticket_id} sent`);
               await reload();
-              navigate(`/portal/tickets/${ticket.ticket_id}`);
+              navigate({ pathname: `/portal/tickets/${ticket.ticket_id}`, search: `size=${pagination.pageSize}` });
             }}
           />
         </Modal>

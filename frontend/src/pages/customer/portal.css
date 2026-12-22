@@ -264,14 +264,19 @@
 }
 
 .store-filters {
-  display: grid;
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr);
+  display: flex;
+  flex-wrap: wrap;
   align-items: end;
   gap: 0.9rem;
 }
 
-.order-filters {
-  grid-template-columns: minmax(0, 2fr) minmax(0, 1fr);
+.store-filters > .field {
+  flex: 1 1 140px;
+  min-width: 0;
+}
+
+.store-filters > .field:first-child {
+  flex: 2 1 270px;
 }
 
 .store-search {
@@ -601,11 +606,8 @@
   .product-grid {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .store-filters {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
   .store-filters > .field:first-child {
-    grid-column: 1 / -1;
+    flex-basis: 100%;
   }
 }
 
@@ -635,9 +637,6 @@
   .product-price {
     align-items: flex-start;
     flex-direction: column;
-  }
-  .order-filters {
-    grid-template-columns: minmax(0, 1fr);
   }
   .customer-order-header {
     flex-wrap: wrap;
