@@ -2,7 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text, func
+from sqlalchemy import Boolean, DateTime, ForeignKey, Integer, JSON, String, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.db.base import Base
@@ -89,7 +89,9 @@ class Ticket(Base):
     recommended_action: Mapped[str | None] = mapped_column(String(255))
     requires_review: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     status: Mapped[str] = mapped_column(String(32), nullable=False, default="new")
-    first_reply_route: Mapped[str | None] = mapped_column(String(16))
+    first_reply_route: Mapped[str | None] = mapped_column(
+        String(16), nullable=True, default=None, server_default=text("NULL")
+    )
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.now()
     )

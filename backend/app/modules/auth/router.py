@@ -1,5 +1,6 @@
 from fastapi import APIRouter, Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.db.models import Customer, User
@@ -19,6 +20,7 @@ from backend.app.modules.auth.security import (
 )
 
 router = APIRouter(prefix="/auth", tags=["Authentication"])
+EMAIL_IN_USE = "This email is already on file. Sign in or contact support for help."
 
 
 @router.post("/register", response_model=TokenResponse, status_code=status.HTTP_201_CREATED)
@@ -26,9 +28,12 @@ async def register_customer(
     payload: CustomerRegisterRequest, db: AsyncSession = Depends(get_db)
 ):
     email = str(payload.email).lower()
-    existing = await db.execute(select(User).where(User.email == email))
-    if existing.scalar_one_or_none():
-        raise HTTPException(status.HTTP_409_CONFLICT, "Email is already registered")
+    email_in_use = select(
+        select(User.id).where(func.lower(User.email) == email).exists()
+        | select(Customer.customer_id).where(func.lower(Customer.email) == email).exists()
+    )
+    if await db.scalar(email_in_use):
+        raise HTTPException(status.HTTP_409_CONFLICT, EMAIL_IN_USE)
     customer_id = await next_prefixed_id(
         db, Customer, Customer.customer_id, "C", 4
     )
@@ -49,7 +54,13 @@ async def register_customer(
     )
     db.add(customer)
     db.add(user)
-    await db.commit()
+    try:
+        await db.commit()
+    except IntegrityError:
+        await db.rollback()
+        if await db.scalar(email_in_use):
+            raise HTTPException(status.HTTP_409_CONFLICT, EMAIL_IN_USE) from None
+        raise
 
     token = create_access_token(email, "customer", customer_id)
     return TokenResponse(access_token=token, role="customer")

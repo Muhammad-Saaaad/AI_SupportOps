@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useState } from "react";
 import { Link } from "react-router-dom";
-import { api } from "../../lib/api.js";
+import { api, loadAllRows } from "../../lib/api.js";
 import { useAuth } from "../../lib/auth.jsx";
 import {
   ACCOUNT_STATUSES,
@@ -13,7 +13,12 @@ import {
   humanize,
   toLocalInput,
 } from "../../lib/format.js";
+import {
+  AVAILABILITY_OPTIONS, WARRANTY_OPTIONS, matchesSearch, productAvailability, productWarranty, uniqueValues,
+  useListControls,
+} from "../../lib/listControls.js";
 import { useAsync } from "../../lib/useAsync.js";
+import { FilterSelect, Pagination } from "../../components/ListControls.jsx";
 import {
   Badge,
   ConfirmButton,
@@ -30,6 +35,7 @@ import {
 /**
  * Generic list + create/edit/delete page.
  * columns: [{ label, render(row), className }]
+ * filters: [{ name, label, all, options, getValue(row) }]; options may depend on the data.
  */
 function RecordsPage({
   title,
@@ -38,6 +44,7 @@ function RecordsPage({
   idOf,
   columns,
   searchText,
+  filters,
   createFields,
   editFields,
   toEditInitial = (row) => row,
@@ -48,19 +55,24 @@ function RecordsPage({
   extraActions,
 }) {
   const toast = useToast();
-  const { data, error, loading, reload } = useAsync(load, []);
-  const [search, setSearch] = useState("");
+  const { data, error, loading, reload } = useAsync(load, [load]);
+  const { params, setFilter, clearFilters, paginate } = useListControls();
+  const search = params.get("q") || "";
   const [editing, setEditing] = useState(null); // row | "new" | null
-
-  const rows = useMemo(() => {
-    const q = search.trim().toLowerCase();
-    if (!q) return data || [];
-    return (data || []).filter((row) => searchText(row).toLowerCase().includes(q));
-  }, [data, search, searchText]);
+  const rows = data || [];
+  const filterKeys = ["q", ...filters.map((filter) => filter.name)];
+  const selected = filters.map((filter) => ({ ...filter, value: params.get(filter.name) || "" }));
+  const query = search.trim().toLowerCase();
+  const matches = rows.filter((row) =>
+    matchesSearch(query, searchText(row)) && selected.every(({ value, name, getValue }) =>
+      !value || value === (getValue ? getValue(row) : row[name])
+    )
+  );
+  const pagination = paginate(matches);
 
   return (
     <div className="stack-lg">
-      <PageHead title={title} lede={data ? `${rows.length} of ${data.length}` : null}>
+      <PageHead title={title}>
         {onCreate && (
           <button className="btn btn-primary" onClick={() => setEditing("new")}>
             New {noun}
@@ -70,15 +82,22 @@ function RecordsPage({
 
       <div className="filters">
         <Field label="Search">
-          <input type="search" value={search} onChange={(e) => setSearch(e.target.value)} />
+          <input type="search" value={search} onChange={(e) => setFilter("q", e.target.value)} />
         </Field>
+        {selected.map(({ name, label, all, value, options }) => (
+          <FilterSelect key={name} label={label} all={all} value={value} onChange={(next) => setFilter(name, next)}
+            options={typeof options === "function" ? options(rows) : options} />
+        ))}
+        {filterKeys.some((key) => params.get(key)) && (
+          <button type="button" className="btn btn-quiet" onClick={() => clearFilters(filterKeys)}>Clear filters</button>
+        )}
       </div>
 
       <ErrorNote error={error} onRetry={reload} />
       {loading && !data && <Loading />}
-      {data && rows.length === 0 && <Empty title={`No ${noun}s found`} />}
+      {data && pagination.total === 0 && <Empty title={`No ${noun}s found`} />}
 
-      {rows.length > 0 && (
+      {pagination.total > 0 && (
         <div className="table-wrap">
           <table className="table">
             <thead>
@@ -92,7 +111,7 @@ function RecordsPage({
               </tr>
             </thead>
             <tbody>
-              {rows.map((row) => (
+              {pagination.rows.map((row) => (
                 <tr key={idOf(row)}>
                   {columns.map((c) => (
                     <td key={c.label} className={c.className}>
@@ -130,6 +149,7 @@ function RecordsPage({
           </table>
         </div>
       )}
+      {pagination.total > 0 && <Pagination label={title} pagination={pagination} />}
 
       {editing && (
         <Modal
@@ -161,6 +181,7 @@ function RecordsPage({
 
 /* ---------- Customers ---------- */
 
+const loadCustomers = () => loadAllRows(api.customers);
 const customerFields = [
   { name: "name", label: "Name", required: true },
   { name: "email", label: "Email", type: "email", required: true },
@@ -174,9 +195,14 @@ export function CustomersPage() {
     <RecordsPage
       title="Customers"
       noun="customer"
-      load={api.customers}
+      load={loadCustomers}
       idOf={(c) => c.customer_id}
       searchText={(c) => `${c.customer_id} ${c.name} ${c.email} ${c.city || ""}`}
+      filters={[
+        { name: "city", label: "City", all: "All cities", options: (rows) => uniqueValues(rows, "city") },
+        { name: "tier", label: "Tier", all: "All tiers", options: TIERS },
+        { name: "account_status", label: "Account status", all: "All statuses", options: ACCOUNT_STATUSES },
+      ]}
       columns={[
         { label: "ID", render: (c) => c.customer_id, className: "nowrap" },
         { label: "Name", render: (c) => c.name },
@@ -201,6 +227,7 @@ export function CustomersPage() {
 
 /* ---------- Products ---------- */
 
+const loadProducts = () => loadAllRows(api.products);
 const productFields = [
   { name: "name", label: "Name", required: true, full: true },
   { name: "category", label: "Category", required: true },
@@ -214,9 +241,14 @@ export function ProductsPage() {
     <RecordsPage
       title="Products"
       noun="product"
-      load={api.products}
+      load={loadProducts}
       idOf={(p) => p.product_id}
       searchText={(p) => `${p.product_id} ${p.name} ${p.category}`}
+      filters={[
+        { name: "category", label: "Category", all: "All categories", options: (rows) => uniqueValues(rows, "category") },
+        { name: "availability", label: "Availability", all: "Any availability", options: AVAILABILITY_OPTIONS, getValue: productAvailability },
+        { name: "warranty", label: "Warranty", all: "Any warranty", options: WARRANTY_OPTIONS, getValue: productWarranty },
+      ]}
       columns={[
         { label: "ID", render: (p) => p.product_id, className: "nowrap" },
         { label: "Name", render: (p) => p.name },
@@ -236,6 +268,7 @@ export function ProductsPage() {
 
 /* ---------- Orders ---------- */
 
+const loadOrders = () => loadAllRows(api.orders);
 const orderStateFields = [
   { name: "order_status", label: "Order status", type: "select", required: true, options: ORDER_STATUSES },
   { name: "payment_status", label: "Payment status", type: "select", required: true, options: PAYMENT_STATUSES },
@@ -253,9 +286,14 @@ export function OrdersPage() {
     <RecordsPage
       title="Orders"
       noun="order"
-      load={api.orders}
+      load={loadOrders}
       idOf={(o) => o.order_id}
       searchText={(o) => `${o.order_id} ${o.customer_id} ${o.product_id} ${o.order_status} ${o.tracking_number || ""}`}
+      filters={[
+        { name: "order_status", label: "Order status", all: "All statuses", options: ORDER_STATUSES },
+        { name: "payment_status", label: "Payment status", all: "All payments", options: PAYMENT_STATUSES },
+        { name: "payment_method", label: "Payment method", all: "All methods", options: PAYMENT_METHODS },
+      ]}
       columns={[
         { label: "Order", render: (o) => o.order_id, className: "nowrap" },
         { label: "Customer", render: (o) => o.customer_id, className: "nowrap" },
@@ -296,6 +334,16 @@ export function UsersPage() {
       load={api.users}
       idOf={(u) => u.email || u.id}
       searchText={(u) => `${u.email} ${u.role} ${u.customer_id || ""}`}
+      filters={[
+        { name: "role", label: "Role", all: "All roles", options: ["customer", "admin"] },
+        {
+          name: "account",
+          label: "Account status",
+          all: "All accounts",
+          options: ["active", "disabled"],
+          getValue: (user) => user.is_active ? "active" : "disabled",
+        },
+      ]}
       columns={[
         { label: "Email", render: (u) => u.email },
         { label: "Role", render: (u) => humanize(u.role) },

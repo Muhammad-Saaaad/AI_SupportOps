@@ -92,6 +92,25 @@ async def test_anonymous_requests_are_rejected(client):
         assert (await client.get(path)).status_code == 401, path
 
 
+async def test_signup_returns_conflict_for_a_customer_without_a_login(client, database):
+    async with database() as db:
+        db.add(Customer(
+            customer_id="C0003", name="Existing customer", email="ProfileOnly@example.test"
+        ))
+        await db.commit()
+
+    credentials = {"email": "profileonly@example.test", "password": PASSWORD}
+    response = await client.post(
+        "/auth/register",
+        json={"name": "New signup", **credentials},
+        headers={"Origin": "http://localhost:5173"},
+    )
+    assert response.status_code == 409
+    assert response.json()["detail"] == "This email is already on file. Sign in or contact support for help."
+    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+    assert (await client.post("/auth/login", json=credentials)).status_code == 401
+
+
 async def test_customer_sees_only_own_orders_and_tickets(client):
     headers = await login(client, "c0001@example.test")
     orders = (await client.get("/orders?customer_id=C0002", headers=headers)).json()

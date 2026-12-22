@@ -1,11 +1,14 @@
-import { useState } from "react";
 import { ChevronDown, MessagesSquare, Search } from "lucide-react";
-import { Link, useSearchParams } from "react-router-dom";
-import { api } from "../../lib/api.js";
-import { formatDate, formatPKR, humanize, ORDER_STATUSES } from "../../lib/format.js";
+import { Link } from "react-router-dom";
+import { api, loadAllRows } from "../../lib/api.js";
+import { formatDate, formatPKR, humanize, ORDER_STATUSES, PAYMENT_METHODS, PAYMENT_STATUSES } from "../../lib/format.js";
+import { matchesSearch, useListControls } from "../../lib/listControls.js";
 import { useAsync } from "../../lib/useAsync.js";
+import { FilterSelect, Pagination } from "../../components/ListControls.jsx";
 import { Badge, Empty, ErrorNote, Field, KeyValues, Loading, PageHead } from "../../components/ui.jsx";
 import { ProductIcon } from "./ProductCard.jsx";
+
+const FILTER_KEYS = ["q", "status", "payment", "method", "sort"];
 
 function OrderCard({ order, product, expanded, onToggle }) {
   return (
@@ -53,22 +56,28 @@ function OrderCard({ order, product, expanded, onToggle }) {
 }
 
 export default function MyOrders() {
-  const [params, setParams] = useSearchParams();
+  const { params, setParams, setFilter, clearFilters, paginate } = useListControls();
   const selectedOrder = params.get("order");
-  const [search, setSearch] = useState("");
-  const [status, setStatus] = useState("");
-  const orders = useAsync(api.orders, []);
-  const products = useAsync(api.products, []);
+  const search = params.get("q") || "";
+  const status = params.get("status") || "";
+  const payment = params.get("payment") || "";
+  const method = params.get("method") || "";
+  const oldest = params.get("sort") === "oldest";
+  const orders = useAsync(() => loadAllRows(api.orders), []);
+  const products = useAsync(() => loadAllRows(api.products), []);
   const catalog = new Map((products.data || []).map((product) => [product.product_id, product]));
   const query = search.trim().toLowerCase();
   const visible = (orders.data || []).filter((order) =>
     (!status || order.order_status === status) &&
-    [order.order_id, order.tracking_number, catalog.get(order.product_id)?.name, order.product_id]
-      .some((value) => value?.toLowerCase().includes(query))
-  ).sort((a, b) => Date.parse(b.placed_at) - Date.parse(a.placed_at));
+    (!payment || order.payment_status === payment) &&
+    (!method || order.payment_method === method) &&
+    matchesSearch(query, order.order_id, order.tracking_number, catalog.get(order.product_id)?.name, order.product_id)
+  ).sort((a, b) => (Date.parse(a.placed_at) - Date.parse(b.placed_at)) * (oldest ? 1 : -1));
+  const pagination = paginate(visible, visible.findIndex((order) => order.order_id === selectedOrder));
 
   function toggleOrder(orderId) {
     const next = new URLSearchParams(params);
+    next.set("page", String(pagination.page));
     if (orderId === selectedOrder) next.delete("order");
     else next.set("order", orderId);
     setParams(next, { replace: true });
@@ -87,24 +96,29 @@ export default function MyOrders() {
       )}
       {orders.data?.length > 0 && (
         <>
-          <div className="store-filters order-filters">
+          <div className="store-filters">
             <Field label="Search orders">
               <span className="store-search">
                 <Search size={18} aria-hidden="true" />
                 <input type="search" placeholder="Order number, product, or tracking number" value={search}
-                  onChange={(event) => setSearch(event.target.value)} />
+                  onChange={(event) => setFilter("q", event.target.value)} />
               </span>
             </Field>
-            <Field label="Order status">
-              <select value={status} onChange={(event) => setStatus(event.target.value)}>
-                <option value="">All statuses</option>
-                {ORDER_STATUSES.map((value) => <option value={value} key={value}>{humanize(value)}</option>)}
-              </select>
-            </Field>
+            <FilterSelect label="Order status" value={status} onChange={(value) => setFilter("status", value)}
+              all="All statuses" options={ORDER_STATUSES} />
+            <FilterSelect label="Payment status" value={payment} onChange={(value) => setFilter("payment", value)}
+              all="All payments" options={PAYMENT_STATUSES} />
+            <FilterSelect label="Payment method" value={method} onChange={(value) => setFilter("method", value)}
+              all="All methods" options={PAYMENT_METHODS} />
+            <FilterSelect label="Sort by" value={oldest ? "oldest" : ""} onChange={(value) => setFilter("sort", value)}
+              all="Newest first" options={[{ value: "oldest", label: "Oldest first" }]} />
+            {FILTER_KEYS.some((key) => params.get(key)) && (
+              <button type="button" className="btn btn-quiet" onClick={() => clearFilters(FILTER_KEYS)}>Clear filters</button>
+            )}
           </div>
           {visible.length === 0 && <div className="panel"><Empty title="No matching orders" /></div>}
           <div className="customer-order-list">
-            {visible.map((order) => (
+            {pagination.rows.map((order) => (
               <OrderCard
                 key={order.order_id}
                 order={order}
@@ -114,6 +128,7 @@ export default function MyOrders() {
               />
             ))}
           </div>
+          {pagination.total > 0 && <Pagination label="Orders" pagination={pagination} />}
         </>
       )}
     </div>

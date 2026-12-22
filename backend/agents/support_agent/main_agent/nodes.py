@@ -1,11 +1,16 @@
+import re
+
 from dotenv import load_dotenv
 from langchain.messages import HumanMessage
+from langchain_core.documents import Document
 from langchain_deepseek import ChatDeepSeek
+from langsmith import traceable
 from pydantic import BaseModel, TypeAdapter
 
 from backend.agents.support_agent.order_agent.nodes import order_graph
 from backend.agents.support_agent.prompt_loader import format_prompt_messages
 from backend.agents.support_agent.states import InputState, RequestRoute, SupportState
+from backend.agents.rag.rag_pipeline import TIMING_ONLY, loaded_vector_store
 from backend.app.modules.orders.repository import OrderRepository
 from backend.app.modules.products.repository import ProductRepository
 from backend.app.modules.products.schemas import ProductResponse
@@ -14,6 +19,7 @@ from backend.db.session import SessionLocal
 load_dotenv()
 
 model = ChatDeepSeek(model="deepseek-chat", temperature=0)
+ORDER_ID_PATTERN = re.compile(r"(?<![\w-])CN-[0-9]{5,}(?![\w-])", re.IGNORECASE)
 
 
 class ParseOrderId(BaseModel):
@@ -23,11 +29,17 @@ class ParseOrderId(BaseModel):
 def parse_ids(state: InputState) -> SupportState:
     """Graph node `extract_order_id`: first step of the main graph.
 
-    Uses the caller's `order_id` when given; otherwise asks the LLM
-    (prompt `order_id_extraction`) to pull one out of the message.
+    Uses the caller's `order_id` when given, then looks for one distinct
+    CartNest order ID in the message. Falls back to `order_id_extraction`
+    when there is no unique match.
     Returns a full SupportState with every other field reset to None.
     """
     order_id = state.order_id
+    if order_id is None:
+        matches = {match.upper() for match in ORDER_ID_PATTERN.findall(state.message)}
+        if len(matches) == 1:
+            order_id = matches.pop()
+
     if order_id is None:
         response = model.with_structured_output(ParseOrderId).invoke(
             format_prompt_messages(
@@ -171,21 +183,13 @@ def handle_direct_response(state: SupportState) -> dict:
     return {"messages": [response]}
 
 
-def policy_rag(state: SupportState) -> dict:
-    """Graph node `policy_rag`: retrieve the policies relevant to the message.
+@traceable(name="Build policy search query", **TIMING_ONLY)
+def _build_policy_query(message: str, subject: str | None) -> str:
+    return f"Customer issue: {message}\nSubject: {subject or ''}"
 
-    Runs a top-4 similarity search on the Qdrant knowledge base. Returns
-    `policy_context` (joined chunk text) and `policy_ref`
-    (document_id -> chunk text). Raises ValueError on a chunk without a
-    document_id or a duplicate document_id.
-    """
-    from backend.agents.rag.rag_pipeline import loaded_vector_store
 
-    query = (
-        f"Customer issue: {state['message']}\n"
-        f"Subject: {state.get('subject') or ''}"
-    )
-    results = loaded_vector_store.similarity_search(query, k=4)
+@traceable(name="Build policy context", **TIMING_ONLY)
+def _build_policy_context(results: list[Document]) -> dict:
     policy_ref: dict[str, str] = {}
     for result in results:
         document_id = result.metadata.get("document_id")
@@ -200,6 +204,20 @@ def policy_rag(state: SupportState) -> dict:
         for result in results
     )
     return {"policy_context": policy_context, "policy_ref": policy_ref}
+
+
+@traceable(name="Policy retrieval", **TIMING_ONLY)
+def policy_rag(state: SupportState) -> dict:
+    """Graph node `policy_rag`: retrieve the policies relevant to the message.
+
+    Runs a top-4 similarity search on the Qdrant knowledge base. Returns
+    `policy_context` (joined chunk text) and `policy_ref`
+    (document_id -> chunk text). Raises ValueError on a chunk without a
+    document_id or a duplicate document_id.
+    """
+    query = _build_policy_query(state["message"], state.get("subject"))
+    results = loaded_vector_store.similarity_search(query, k=4)
+    return _build_policy_context(results)
 
 
 def gather_context(state: dict) -> dict:
